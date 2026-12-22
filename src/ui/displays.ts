@@ -1,4 +1,4 @@
-import type { Engine, Readings } from '../audio/engine';
+import { SAMPLES, type Engine, type Readings } from '../audio/engine';
 import { ANALYSER_OFFSET, dbToY, freqToX, logColumns, MIN_DB, xToFreq } from '../core/scale';
 import { findTriggerOffset, stereoToXY } from '../core/scope';
 
@@ -7,13 +7,13 @@ const C = {
   white: '#eef1ec', grid: '#262b2b', text: '#8b9592', black: '#0b0e0e',
 };
 const FONT = '500 11px Barlow, sans-serif';
-const FRAME = 1000 / 30; // ms; following a 144 Hz screen would cost five times the power
+const FRAME = 1000 / 144; // ms between pictures at most; 1000 / 30 saves a lot of power
 const SETTLE = 5500; // ms for bars and peaks to fall to zero once the sound stops
 const TRAIL = 0.3; // seconds of vectorscope history
 const WAVE_SECONDS = 0.02;
 const FREQ_LABELS = [[50, '50'], [100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']] as const;
 const FALL_COLUMNS = 1024;
-const FALL_ROWS = 360;
+const FALL_ROWS = 720;
 const FALL_SECONDS = 12;
 
 interface Surface { canvas: HTMLCanvasElement; g: CanvasRenderingContext2D; w: number; h: number }
@@ -63,9 +63,9 @@ export class Displays {
   private due = 0;
   private settledAt = 0;
 
-  private left: Float32Array<ArrayBuffer>;
-  private right: Float32Array<ArrayBuffer>;
-  private mono: Float32Array<ArrayBuffer>;
+  private left = new Float32Array(SAMPLES);
+  private right = new Float32Array(SAMPLES);
+  private mono = new Float32Array(SAMPLES);
   private bins = new Float32Array(0);
   private power = new Float32Array(0); // newest FFT, both channels averaged
   private smooth = new Float32Array(0);
@@ -96,9 +96,6 @@ export class Displays {
     .map((id) => [id, document.getElementById(id)!])) as Record<keyof Readings, HTMLElement>;
 
   constructor(private engine: Engine) {
-    this.left = new Float32Array(engine.left.fftSize);
-    this.right = new Float32Array(engine.right.fftSize);
-    this.mono = new Float32Array(engine.left.fftSize);
     this.readings = engine.readings;
     this.rowsG.fillStyle = C.black;
     this.rowsG.fillRect(0, 0, FALL_COLUMNS, FALL_ROWS);
@@ -142,11 +139,10 @@ export class Displays {
     const now = performance.now() / 1000;
     const elapsed = Math.min(0.1, now - this.last);
     this.last = now;
-    engine.readStereo(left, right);
+    const fresh = engine.readStereo(left, right);
     for (let i = 0; i < mono.length; i++) mono[i] = (left[i] + right[i]) / 2;
 
     // Only samples that arrived since the last frame count towards the falling level bars.
-    const fresh = Math.min(left.length, Math.max(256, Math.ceil(elapsed * engine.ctx.sampleRate)));
     [left, right].forEach((side, ch) => {
       let top = 0;
       for (let i = side.length - fresh; i < side.length; i++) top = Math.max(top, Math.abs(side[i]));

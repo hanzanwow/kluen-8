@@ -25,4 +25,4 @@ Vite, TypeScript, Web Audio (AudioWorklet for loudness and tempo), Canvas 2D. No
 
 `npm test` checks the maths and `npm run test:e2e` checks the app in a browser.
 
-Graphs draw at most 30 times a second and stop, along with audio processing, when nothing changes.
+Graphs draw at most 144 times a second (`FRAME` in `src/ui/displays.ts`) and stop, along with audio processing, when nothing changes.

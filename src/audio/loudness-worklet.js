@@ -1,5 +1,6 @@
 // Runs on the audio thread so no sample is missed, even while the page is hidden.
 // Every 100 ms it posts K-weighted power, plain stereo products and the highest interpolated sample.
+// Every 256 samples it posts the sound itself, left and right in pairs, for the waveform and vectorscope.
 class LoudnessProcessor extends AudioWorkletProcessor {
   constructor({ processorOptions: { filters, taps } }) {
     super();
@@ -7,6 +8,8 @@ class LoudnessProcessor extends AudioWorkletProcessor {
     this.taps = taps;
     this.size = Math.round(sampleRate / 10);
     this.channels = [0, 1].map(() => ({ z: [0, 0, 0, 0], history: new Float64Array(taps[0].length), at: 0 }));
+    this.pairs = new Float32Array(512);
+    this.filled = 0;
     this.clear();
   }
 
@@ -47,6 +50,12 @@ class LoudnessProcessor extends AudioWorkletProcessor {
     const [a, b] = this.channels;
     for (let i = 0; i < 128; i++) {
       const l = left ? left[i] : 0, r = right ? right[i] : 0;
+      this.pairs[this.filled++] = l;
+      this.pairs[this.filled++] = r;
+      if (this.filled === this.pairs.length) {
+        this.port.postMessage(this.pairs);
+        this.filled = 0;
+      }
       this.weighted += this.weigh(a, l) + this.weigh(b, r);
       this.peak = Math.max(this.peak, this.crest(a, l), this.crest(b, r));
       this.ll += l * l;

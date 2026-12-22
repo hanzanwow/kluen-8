@@ -8,6 +8,8 @@ export interface Readings {
 }
 interface Block { weighted: number; peak: number; ll: number; rr: number; lr: number }
 
+/** Length of the stretch of sound kept for drawing. */
+export const SAMPLES = 4096;
 const REST_AFTER = 6000; // ms; long enough for the graphs to fall back to zero
 const EMPTY: Readings = { momentary: null, shortTerm: null, integrated: null, truePeak: null, correlation: null };
 
@@ -24,8 +26,6 @@ export class Engine {
   readonly fileInput = new GainNode(this.ctx);
   readonly tabInput = new GainNode(this.ctx);
   readonly volume = new GainNode(this.ctx, { gain: 0.8 });
-  readonly left = new AnalyserNode(this.ctx, { fftSize: 4096 });
-  readonly right = new AnalyserNode(this.ctx, { fftSize: 4096 });
   readonly spectrumLeft = new AnalyserNode(this.ctx, { fftSize: 8192, smoothingTimeConstant: 0 });
   readonly spectrumRight = new AnalyserNode(this.ctx, { fftSize: 8192, smoothingTimeConstant: 0 });
   /** Refreshed ten times a second. */
@@ -37,7 +37,9 @@ export class Engine {
   private readonly gates: Record<SourceName, GainNode>;
   private readonly meter = new LoudnessMeter();
   private stereo: Block[] = []; // last 0.3 s, for correlation
-  private recheck = new Float32Array(this.left.fftSize);
+  private left = new Float32Array(SAMPLES);
+  private right = new Float32Array(SAMPLES);
+  private unread = 0;
 
   constructor() {
     const { ctx } = this;
@@ -50,16 +52,17 @@ export class Engine {
 
     const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 });
     measure.connect(split);
-    for (const node of [this.left, this.spectrumLeft]) split.connect(node, 0);
-    for (const node of [this.right, this.spectrumRight]) split.connect(node, 1);
+    split.connect(this.spectrumLeft, 0);
+    split.connect(this.spectrumRight, 1);
 
-    // Worklets only exist on https or localhost; without one the numbers stay blank.
+    // Worklets only exist on https or localhost; without one only the spectrum works.
     void ctx.audioWorklet?.addModule(workletUrl).then(() => {
       const node = new AudioWorkletNode(ctx, 'loudness', {
         channelCount: 2, channelCountMode: 'explicit',
         processorOptions: { filters: kWeighting(ctx.sampleRate), taps: truePeakTaps() },
       });
-      node.port.onmessage = (e: MessageEvent<Block>) => this.collect(e.data);
+      node.port.onmessage = ({ data }: MessageEvent<Block | Float32Array>) =>
+        data instanceof Float32Array ? this.store(data) : this.collect(data);
       measure.connect(node).connect(ctx.destination); // silent output; keeps the node running
     });
   }
@@ -95,17 +98,26 @@ export class Engine {
   }
 
   /**
-   * Latest samples of both channels from the same moment. The audio thread can advance between
-   * two analyser reads, which would make mono look stereo, so re-read until the left side is unchanged.
+   * Copies the latest samples and returns how many are new since the last call. Both sides arrive
+   * in the same message: two separate AnalyserNodes can be read a moment apart, which makes mono look stereo.
    */
-  readStereo(left: Float32Array<ArrayBuffer>, right: Float32Array<ArrayBuffer>) {
-    this.left.getFloatTimeDomainData(left);
-    for (let attempt = 0; attempt < 8; attempt++) {
-      this.right.getFloatTimeDomainData(right);
-      this.left.getFloatTimeDomainData(this.recheck);
-      if (left.every((v, i) => v === this.recheck[i])) return;
-      left.set(this.recheck);
+  readStereo(left: Float32Array, right: Float32Array): number {
+    left.set(this.left);
+    right.set(this.right);
+    const fresh = Math.min(SAMPLES, this.unread);
+    this.unread = 0;
+    return fresh;
+  }
+
+  private store(pairs: Float32Array) {
+    const count = pairs.length / 2, from = SAMPLES - count;
+    this.left.copyWithin(0, count);
+    this.right.copyWithin(0, count);
+    for (let i = 0; i < count; i++) {
+      this.left[from + i] = pairs[i * 2];
+      this.right[from + i] = pairs[i * 2 + 1];
     }
+    this.unread += count;
   }
 
   private collect(block: Block) {

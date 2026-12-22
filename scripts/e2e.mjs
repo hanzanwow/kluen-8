@@ -289,7 +289,7 @@ const workload = () => section('workload', async (page) => {
     await page.waitForTimeout(500);
     const busy = await count();
     check('playing needs few canvas calls per picture', busy.perSecond >= 25 && busy.calls / busy.pictures < 200, `${busy.perSecond} pictures per second, ${Math.round(busy.calls / busy.pictures)} calls each`);
-    check('pictures are capped below the screen rate', busy.perSecond <= 32, `${busy.perSecond} per second`);
+    check('pictures are capped at 144 per second', busy.perSecond <= 150, `${busy.perSecond} per second`);
     await page.locator('#freeze').click();
     await page.waitForTimeout(300);
     const frozen = await count();
