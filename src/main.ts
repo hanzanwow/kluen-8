@@ -12,8 +12,6 @@ const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.ge
 
 const engine = new Engine();
 const displays = new Displays(engine);
-addEventListener('pointerdown', () => engine.resume(), true);
-addEventListener('keydown', () => engine.resume(), true);
 
 // ---------- which source is measured ----------
 let sharing = false;
@@ -22,7 +20,8 @@ let measured: 'file' | 'tab' | null = null;
 /** A playing file wins over a shared tab. Loudness starts over when the source changes. */
 function chooseSource() {
   const next = !player.paused ? 'file' : sharing ? 'tab' : null;
-  engine.running = next !== null;
+  engine.setRunning(next !== null);
+  displays.refresh();
   if (next === null) return; // paused: keep the numbers on display
   if (next !== measured) {
     if (measured !== null) engine.resetLoudness();
@@ -109,7 +108,9 @@ seek.oninput = () => {
 };
 function togglePlay() {
   if ($('file-play').disabled) return;
-  if (player.paused) void player.play(); else player.pause();
+  if (!player.paused) return player.pause();
+  void engine.ctx.resume();
+  void player.play();
 }
 $('file-play').onclick = togglePlay;
 $<HTMLInputElement>('file-volume').oninput = (e) => {
@@ -135,6 +136,7 @@ const tabShare = new TabShare(engine, () => { showShare('idle'); shareTempo.stop
 $('share').onclick = async () => {
   if (sharing) return tabShare.stop();
   $('share').disabled = true;
+  void engine.ctx.resume();
   try {
     await tabShare.start();
     player.pause();
@@ -192,7 +194,14 @@ function expand(tile: HTMLElement | null) {
 for (const tile of tiles) {
   tile.querySelector<HTMLButtonElement>('.graph')!.onclick = () => expand(tile.classList.contains('big') ? null : tile);
 }
-$('reset').onclick = () => engine.resetLoudness();
+for (const style of ['dot', 'line'] as const) {
+  $(`scope-${style}`).onclick = () => {
+    displays.scopeStyle = style;
+    displays.refresh();
+    for (const s of ['dot', 'line']) $(`scope-${s}`).setAttribute('aria-pressed', String(s === style));
+  };
+}
+$('reset').onclick = () => { engine.resetLoudness(); displays.refresh(); };
 $<HTMLSelectElement>('fft').onchange = (e) => {
   const select = e.target as HTMLSelectElement;
   engine.setFftSize(Number(select.value));
@@ -207,6 +216,7 @@ $('fullscreen').onclick = () => {
 $('exit-fullscreen').onclick = () => void document.exitFullscreen();
 $('freeze').onclick = () => {
   displays.frozen = !displays.frozen;
+  displays.refresh();
   $('freeze').setAttribute('aria-pressed', String(displays.frozen));
 };
 
@@ -230,11 +240,5 @@ for (const el of document.querySelectorAll<HTMLElement>('[data-tip]')) {
   el.addEventListener('focus', () => { if (el.matches(':focus-visible')) showTip(el); });
   for (const type of ['pointerleave', 'pointerdown', 'blur']) el.addEventListener(type, hideTip);
 }
-
-function frame() {
-  requestAnimationFrame(frame);
-  displays.draw();
-}
-frame();
 
 if (import.meta.env.DEV) Object.assign(window, { studio: { engine, player } }); // for scripts/e2e.mjs

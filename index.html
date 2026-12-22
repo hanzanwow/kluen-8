@@ -43,6 +43,9 @@
     <div class="tile" id="vectorscope">
       <div class="head">
         <span data-tip="ความกว้างของเสียงซ้าย-ขวา เส้นตั้งคือ mono ยิ่งบานออกยิ่งกว้าง">vectorscope</span>
+        <div class="switch" role="group" aria-label="Vectorscope style">
+          <button id="scope-dot" aria-pressed="true" data-tip="จุดละหนึ่งตัวอย่างเสียง ตรงที่สว่างคือเสียงอยู่บ่อย เหมาะกับเพลง">dot</button><button id="scope-line" aria-pressed="false" data-tip="ลากเส้นต่อจุด เห็นรูปทรงชัด เหมาะกับเสียงเดี่ยว">line</button>
+        </div>
         <span data-tip="+1 ซ้ายขวาเหมือนกัน 0 ไม่เกี่ยวกัน ติดลบคือสวนทาง เสียงบางส่วนอาจหายเมื่อฟังแบบ mono">correlation <output id="correlation">--</output></span>
       </div>
       <button class="graph" aria-label="Expand vectorscope and correlation"><canvas></canvas></button>

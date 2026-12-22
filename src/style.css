@@ -40,6 +40,10 @@ output { font-variant-numeric: tabular-nums; }
 .head [data-tip] { cursor: help; }
 .head output { display: inline-block; min-width: 38px; margin-left: 4px; color: #eef1ec; text-align: right; }
 .head select, #reset { border: 0; border-radius: 5px; padding: 1px 6px; background: #1d2323; color: #d9ddd7; cursor: pointer; }
+.switch { display: flex; overflow: hidden; border-radius: 5px; background: #1d2323; }
+.switch button { border: 0; padding: 1px 7px; background: none; color: var(--pale); cursor: pointer; }
+.switch button:hover { background: #2c3434; }
+.switch button[aria-pressed=true] { background: #d9ddd7; color: var(--ink); }
 .head select:hover, #reset:hover { background: #2c3434; }
 .graph { flex: 1; min-width: 0; min-height: 0; padding: 0 10px 5px; border: 0; background: none; cursor: zoom-in; }
 .big .graph { cursor: zoom-out; }

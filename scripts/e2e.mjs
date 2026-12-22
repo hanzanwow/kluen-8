@@ -79,6 +79,7 @@ const ink = (page, id) => page.evaluate((id) => {
 /** Each section gets its own page and storage, so they can all run at the same time. */
 async function section(title, run, from = browser) {
   const context = await from.newContext({ viewport: { width: 1366, height: 650 } });
+  context.setDefaultTimeout(10000);
   const errors = [];
   try {
     const page = await context.newPage();
@@ -203,6 +204,30 @@ const screens = () => [
     check('mono draws a vertical line', spread.height > 60 && spread.width <= 4, JSON.stringify(spread));
     check('a mono file reaches both sides equally', mono.diff === 0 && mono.top > 0.4, JSON.stringify(mono));
   }),
+  section('dot or line', async (page) => {
+    // Six samples per cycle, a quarter turn apart: six dots, or a hexagon when joined up.
+    const rate = await page.evaluate(() => new AudioContext().sampleRate);
+    await open(page, wav(10, (_, i) => [0.5 * Math.sin((Math.PI / 3) * i), 0.5 * Math.cos((Math.PI / 3) * i)], rate));
+    await page.waitForTimeout(1200);
+    await page.locator('#freeze').click();
+    const green = () => page.evaluate(() => {
+      const c = document.querySelector('#vectorscope canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height - 40 * devicePixelRatio).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 150 && d[i] < 90) n++;
+      return n;
+    });
+    const pressed = (id) => page.locator(`#${id}`).getAttribute('aria-pressed');
+    const dots = await green();
+    check('the vectorscope starts with dots', (await pressed('scope-dot')) === 'true' && dots > 5 && dots < 80, `pixels=${dots}`);
+    await page.locator('#scope-line').click();
+    await page.waitForTimeout(200);
+    const lines = await green();
+    check('line joins them, even while frozen', (await pressed('scope-line')) === 'true' && (await pressed('scope-dot')) === 'false' && lines > dots * 3, `pixels=${lines}`);
+    await page.locator('#scope-dot').click();
+    await page.waitForTimeout(200);
+    check('dot switches back', (await green()) === dots);
+  }),
   section('waterfall', async (page) => {
     check('the waterfall starts empty', (await ink(page, 'spectrogram')) === 0);
     await open(page, wav(20, (t) => 0.5 * Math.sin(2 * Math.PI * (300 * t + 150 * t * t))));
@@ -234,6 +259,54 @@ const screens = () => [
     check('a broken file explains itself', (await text(page, 'file-status')).includes('ไม่ได้'));
   }),
 ];
+
+/** How much is drawn. Runs alone, because rates mean little on a busy machine. */
+const workload = () => section('workload', async (page) => {
+    // Counts canvas calls: drawing thousands of dots one by one, or redrawing a still picture, overheats laptops.
+    await page.evaluate(() => {
+      window.calls = 0;
+      window.pictures = 0;
+      const proto = CanvasRenderingContext2D.prototype;
+      for (const name of ['fillRect', 'fillText', 'stroke', 'fill', 'drawImage', 'clearRect', 'arc']) {
+        const original = proto[name];
+        proto[name] = function (...args) {
+          window.calls++;
+          if (name === 'clearRect' && this.canvas.closest?.('#wave')) window.pictures++;
+          return original.apply(this, args);
+        };
+      }
+    });
+    const count = async (ms = 1000) => {
+      const read = () => page.evaluate(() => [window.calls, window.pictures, performance.now()]);
+      const before = await read();
+      await page.waitForTimeout(ms);
+      const after = await read();
+      return { calls: after[0] - before[0], pictures: after[1] - before[1], perSecond: Math.round((after[1] - before[1]) / (after[2] - before[2]) * 1000) };
+    };
+    const idle = await count();
+    check('nothing is drawn while nothing plays', idle.calls === 0, JSON.stringify(idle));
+    await open(page, wav(20, beat(120)));
+    await page.waitForTimeout(500);
+    const busy = await count();
+    check('playing needs few canvas calls per picture', busy.perSecond >= 25 && busy.calls / busy.pictures < 200, `${busy.perSecond} pictures per second, ${Math.round(busy.calls / busy.pictures)} calls each`);
+    check('pictures are capped below the screen rate', busy.perSecond <= 32, `${busy.perSecond} per second`);
+    await page.locator('#freeze').click();
+    await page.waitForTimeout(300);
+    const frozen = await count();
+    check('nothing is drawn while frozen', frozen.calls === 0, JSON.stringify(frozen));
+    const counting = count(500);
+    await page.locator('#spectrum canvas').hover();
+    check('pointing at a frozen graph still answers', (await counting).calls > 0);
+    await page.locator('#freeze').click();
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(6500);
+    const paused = await count();
+    const audio = await page.evaluate(() => window.studio.engine.ctx.state);
+    check('pausing lets everything come to rest', paused.calls === 0 && audio === 'suspended', `${JSON.stringify(paused)} ${audio}`);
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(900);
+    check('and playing wakes it up again', (await count(500)).perSecond >= 25 && Number(await text(page, 'momentary')) < 0);
+  });
 
 /** Real tab capture; the picker is answered by a launch flag. */
 const tab = () => section('tab', async (page) => {
@@ -310,9 +383,10 @@ try {
     await Promise.all(measuring());
   } else {
     await Promise.all([...measuring(), ...screens(), firstPlay()]);
-    // These two run alone: Firefox refuses full screen when another page takes focus at that
+    // These run alone: Firefox refuses full screen when another page takes focus at that
     // moment, and a busy machine makes captured tab audio stutter.
     await fullscreen();
+    await workload();
     if (!isFirefox) await tab();
   }
   if (shots) {

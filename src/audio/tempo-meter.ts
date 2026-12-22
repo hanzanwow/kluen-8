@@ -12,16 +12,26 @@ export class TempoMeter {
   private recent: number[] = [];
   private sinceCheck = 0;
   private active = false;
+  private node: AudioWorkletNode | null = null;
   private readonly rate: number; // frames per second
 
-  constructor(ctx: AudioContext, source: AudioNode, private show: (reading: TempoReading) => void) {
+  constructor(private ctx: AudioContext, private source: AudioNode, private show: (reading: TempoReading) => void) {
     this.rate = ctx.sampleRate / Math.round(ctx.sampleRate / 100);
     // Worklets only exist on https or localhost; without one the reading simply stays off.
     void ctx.audioWorklet?.addModule(workletUrl).then(() => {
-      const node = new AudioWorkletNode(ctx, 'beat');
-      node.port.onmessage = (e: MessageEvent<number[]>) => this.collect(e.data);
-      source.connect(node).connect(ctx.destination); // silent output; keeps the node running
+      this.node = new AudioWorkletNode(ctx, 'beat');
+      this.node.port.onmessage = (e: MessageEvent<number[]>) => this.collect(e.data);
+      this.setActive(this.active);
     });
+  }
+
+  /** The node only runs while it is wired up. */
+  private setActive(active: boolean) {
+    this.active = active;
+    if (!this.node) return;
+    this.node.disconnect();
+    if (active) this.source.connect(this.node).connect(this.ctx.destination); // silent output; keeps the node running
+    else try { this.source.disconnect(this.node); } catch { /* was not connected */ }
   }
 
   /** Forget the past: a new song, a seek or a new tab. */
@@ -30,16 +40,16 @@ export class TempoMeter {
     this.high = [];
     this.recent = [];
     this.sinceCheck = 0;
-    this.active = true;
+    this.setActive(true);
     this.show('listening');
   }
 
   /** Pausing keeps the last reading on display. */
-  pause() { this.active = false; }
-  resume() { this.active = true; }
+  pause() { this.setActive(false); }
+  resume() { this.setActive(true); }
 
   stop() {
-    this.active = false;
+    this.setActive(false);
     this.show('off');
   }
 

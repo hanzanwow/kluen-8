@@ -8,6 +8,7 @@ export interface Readings {
 }
 interface Block { weighted: number; peak: number; ll: number; rr: number; lr: number }
 
+const REST_AFTER = 6000; // ms; long enough for the graphs to fall back to zero
 const EMPTY: Readings = { momentary: null, shortTerm: null, integrated: null, truePeak: null, correlation: null };
 
 /**
@@ -31,6 +32,7 @@ export class Engine {
   readings: Readings = EMPTY;
   /** True while a source is feeding the graphs. */
   running = false;
+  private restTimer: ReturnType<typeof setTimeout> | undefined;
 
   private readonly gates: Record<SourceName, GainNode>;
   private readonly meter = new LoudnessMeter();
@@ -62,9 +64,19 @@ export class Engine {
     });
   }
 
-  /** Browsers keep audio off until the user interacts with the page. */
-  resume() {
-    if (this.ctx.state !== 'running') void this.ctx.resume();
+  setRunning(running: boolean) {
+    this.running = running;
+    this.wake();
+  }
+
+  /**
+   * Turns audio processing on, and off again after a while if nothing plays: left on, it costs
+   * power even in silence. Must first be called from a click or key press, or the browser refuses.
+   */
+  wake() {
+    clearTimeout(this.restTimer);
+    if (this.running) void this.ctx.resume();
+    else this.restTimer = setTimeout(() => void this.ctx.suspend(), REST_AFTER);
   }
 
   measure(source: SourceName) {

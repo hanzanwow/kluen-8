@@ -7,16 +7,18 @@ const C = {
   white: '#eef1ec', grid: '#262b2b', text: '#8b9592', black: '#0b0e0e',
 };
 const FONT = '500 11px Barlow, sans-serif';
+const FRAME = 1000 / 30; // ms; following a 144 Hz screen would cost five times the power
+const SETTLE = 5500; // ms for bars and peaks to fall to zero once the sound stops
 const TRAIL = 0.3; // seconds of vectorscope history
 const WAVE_SECONDS = 0.02;
 const FREQ_LABELS = [[50, '50'], [100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']] as const;
 const FALL_COLUMNS = 1024;
-const FALL_ROWS = 720;
+const FALL_ROWS = 360;
 const FALL_SECONDS = 12;
 
 interface Surface { canvas: HTMLCanvasElement; g: CanvasRenderingContext2D; w: number; h: number }
 
-function surface(id: string): Surface {
+function surface(id: string, onResize: () => void): Surface {
   const canvas = document.querySelector<HTMLCanvasElement>(`#${id} canvas`)!;
   const s: Surface = { canvas, g: canvas.getContext('2d')!, w: 0, h: 0 };
   new ResizeObserver(() => {
@@ -26,6 +28,7 @@ function surface(id: string): Surface {
     canvas.width = Math.round(s.w * dpr);
     canvas.height = Math.round(s.h * dpr);
     s.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    onResize();
   }).observe(canvas);
   return s;
 }
@@ -49,11 +52,16 @@ const HEAT = (() => {
 
 export class Displays {
   frozen = false;
-  private spectrum = surface('spectrum');
-  private fall = surface('spectrogram');
-  private wave = surface('wave');
-  private loudness = surface('loudness');
-  private scope = surface('vectorscope');
+  scopeStyle: 'dot' | 'line' = 'dot';
+  private refreshSoon = () => this.refresh();
+  private spectrum = surface('spectrum', this.refreshSoon);
+  private fall = surface('spectrogram', this.refreshSoon);
+  private wave = surface('wave', this.refreshSoon);
+  private loudness = surface('loudness', this.refreshSoon);
+  private scope = surface('vectorscope', this.refreshSoon);
+  private scheduled = false;
+  private due = 0;
+  private settledAt = 0;
 
   private left: Float32Array<ArrayBuffer>;
   private right: Float32Array<ArrayBuffer>;
@@ -78,6 +86,11 @@ export class Displays {
   private newest = 0; // ring buffer: rows run downwards from here
   private rowDebt = 0;
 
+  private dots = new OffscreenCanvas(1, 1);
+  private dotsG = this.dots.getContext('2d', { willReadFrequently: true })!; // filled by the CPU
+  private dotImage = new ImageData(1, 1);
+  private density = new Float32Array(1);
+
   private hover: number | null = null; // 0-1 across the shared frequency axis
   private numbers = Object.fromEntries(['integrated', 'momentary', 'shortTerm', 'truePeak', 'correlation']
     .map((id) => [id, document.getElementById(id)!])) as Record<keyof Readings, HTMLElement>;
@@ -90,14 +103,32 @@ export class Displays {
     this.rowsG.fillStyle = C.black;
     this.rowsG.fillRect(0, 0, FALL_COLUMNS, FALL_ROWS);
     for (const { canvas } of [this.spectrum, this.fall]) {
-      canvas.addEventListener('pointermove', (e) => { this.hover = Math.min(1, Math.max(0, e.offsetX / canvas.clientWidth)); });
-      canvas.addEventListener('pointerleave', () => { this.hover = null; });
+      canvas.addEventListener('pointermove', (e) => { this.hover = Math.min(1, Math.max(0, e.offsetX / canvas.clientWidth)); this.refresh(); });
+      canvas.addEventListener('pointerleave', () => { this.hover = null; this.refresh(); });
     }
   }
 
-  /** While frozen, the last capture keeps being redrawn so graphs can still be expanded, resized and inspected. */
-  draw() {
-    if (!this.frozen) this.capture();
+  /** Asks for a new picture. Drawing then keeps itself going for as long as something moves. */
+  refresh() {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    requestAnimationFrame(this.frame);
+  }
+
+  private frame = (time: number) => {
+    this.scheduled = false;
+    if (this.engine.running) this.settledAt = time + SETTLE;
+    const moving = !this.frozen && time < this.settledAt;
+    if (moving) this.capture();
+    this.draw();
+    if (!moving) return;
+    this.scheduled = true;
+    this.due = Math.max(this.due + FRAME, time);
+    setTimeout(() => requestAnimationFrame(this.frame), Math.max(0, this.due - performance.now() - 4));
+  };
+
+  /** Uses the last capture, so frozen or paused graphs can still be expanded, resized and inspected. */
+  private draw() {
     if (this.spectrum.w) this.drawSpectrum();
     if (this.fall.w) this.drawSpectrogram();
     if (this.wave.w) this.drawWave();
@@ -333,10 +364,11 @@ export class Displays {
     g.lineWidth = 1.25;
     g.lineJoin = 'round';
     const scale = size * this.zoom * Math.SQRT1_2;
-    for (const part of this.trail) {
-      g.globalAlpha = 0.9 * (1 - (this.last - part.time) / TRAIL) ** 2 + 0.02;
+    if (this.scopeStyle === 'dot') this.drawDots(cx, cy, size, scale);
+    else for (const { time, points } of this.trail) {
+      g.globalAlpha = 0.9 * this.fade(time) + 0.02;
       g.beginPath();
-      for (let i = 0; i < part.points.length; i += 2) g.lineTo(cx + part.points[i] * scale, cy - part.points[i + 1] * scale);
+      for (let i = 0; i < points.length; i += 2) g.lineTo(cx + points[i] * scale, cy - points[i + 1] * scale);
       g.stroke();
     }
     g.globalAlpha = 1;
@@ -355,6 +387,45 @@ export class Displays {
     g.fillStyle = C.text;
     g.fillRect(middle, y - 2, 1, 13);
     for (const [label, at] of [['-1', -1], ['0', 0], ['+1', 1]] as const) g.fillText(label, middle + at * (half - 4), full - 3);
+  }
+
+  private fade(time: number) { return (1 - (this.last - time) / TRAIL) ** 2; }
+
+  /**
+   * Adds up about 14,000 dots in memory and draws the result once. Drawing them one by one
+   * kept a whole CPU core busy.
+   */
+  private drawDots(cx: number, cy: number, size: number, scale: number) {
+    const side = Math.min(480, Math.round(size * 2 * devicePixelRatio));
+    if (side < 2) return;
+    if (this.dots.width !== side) {
+      this.dots.width = this.dots.height = side;
+      this.dotImage = new ImageData(side, side);
+      this.density = new Float32Array(side * side);
+    }
+    const { density, dotImage } = this;
+    const zoom = side / (size * 2); // cells per CSS pixel
+    const width = Math.max(1, Math.round(Math.max(1.5, size / 130) * zoom));
+    density.fill(0);
+    for (const { time, points } of this.trail) {
+      const weight = 0.45 * this.fade(time) + 0.02; // faint, so places the sound visits often build up
+      for (let i = 0; i < points.length; i += 2) {
+        const x = Math.round(side / 2 + points[i] * scale * zoom - width / 2);
+        const y = Math.round(side / 2 - points[i + 1] * scale * zoom - width / 2);
+        if (x < 0 || y < 0 || x + width > side || y + width > side) continue;
+        for (let row = 0; row < width; row++) {
+          for (let col = 0; col < width; col++) density[(y + row) * side + x + col] += weight;
+        }
+      }
+    }
+    const { data } = dotImage;
+    for (let i = 0; i < density.length; i++) {
+      const p = i * 4;
+      data[p] = 47; data[p + 1] = 199; data[p + 2] = 149; // green
+      data[p + 3] = density[i] ? 255 * (1 - Math.exp(-density[i])) : 0;
+    }
+    this.dotsG.putImageData(dotImage, 0, 0);
+    this.scope.g.drawImage(this.dots, cx - size, cy - size, size * 2, size * 2);
   }
 
   private drawZoom({ g, w }: Surface) {
