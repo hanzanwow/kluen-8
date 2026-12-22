@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>kluen 8 · synth and audio visual studio</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ff5c1a'/><path d='M5 21 16 10v11l11-11' fill='none' stroke='%231c2224' stroke-width='3.5'/></svg>">
+</head>
+<body>
+<main class="device">
+  <header class="side">
+    <h1>kluen<b>8</b></h1>
+    <div class="grille" aria-hidden="true"></div>
+    <button id="fullscreen" class="key" data-tip="ดูกราฟทั้งหมดแบบเต็มจอ กด Esc เพื่อออก ยังเล่นคีย์และกด Space ได้">full screen</button>
+    <button id="freeze" class="key" aria-pressed="false" data-tip="หยุดภาพกราฟทั้งหมดไว้ดู เสียงยังเล่นต่อ"><i class="led"></i>freeze</button>
+  </header>
+
+  <section class="screen" aria-label="Graphs">
+    <button class="graph" id="wave" data-tip="รูปคลื่นเสียงจริงในช่วง 20 มิลลิวินาที คลิกเพื่อขยาย"><span>wave</span><canvas></canvas></button>
+    <button class="graph" id="envelope" data-tip="บน: เส้น ADSR จุดส้มคือโน้ตที่กำลังดัง ล่าง: ความดังจริงใน 6 วินาทีที่ผ่านมา"><span>envelope</span><canvas></canvas></button>
+    <button class="graph" id="spectrum" data-tip="เสียงมีความถี่ไหนดังแค่ไหน ซ้ายทุ้ม ขวาแหลม เส้นจางคือค่าสูงสุดที่ค่อยๆ ตก"><span>spectrum</span><canvas></canvas></button>
+    <button class="graph" id="vectorscope" data-tip="ความกว้างของเสียงซ้าย-ขวา เส้นตั้งคือ mono ยิ่งบานออกยิ่งกว้าง"><span>vectorscope</span><canvas></canvas></button>
+    <button id="exit-fullscreen">exit full screen</button>
+  </section>
+
+  <aside class="controls">
+    <div id="presets" class="presets"></div>
+    <button id="play" class="key play" aria-label="Play sequencer" data-tip="เล่นหรือหยุด sequencer (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tri" d="M6 3.5v17L20.5 12z"/><path class="sq" d="M5 5h14v14H5z"/></svg></button>
+  </aside>
+
+  <section class="panel" id="panel" aria-label="Sound controls"></section>
+
+  <nav class="tabs" role="tablist" aria-label="Sound source">
+    <button class="key" role="tab" id="tab-keys" aria-controls="view-keys" aria-selected="true">keys</button>
+    <button class="key" role="tab" id="tab-steps" aria-controls="view-steps" aria-selected="false">sequencer</button>
+    <button class="key" role="tab" id="tab-file" aria-controls="view-file" aria-selected="false">audio file</button>
+    <button class="key" role="tab" id="tab-share" aria-controls="view-share" aria-selected="false">share tab</button>
+  </nav>
+
+  <section class="tray">
+    <div class="view keys" id="view-keys" role="tabpanel" aria-labelledby="tab-keys">
+      <div class="octave">
+        <button class="key" id="oct-up" data-tip="เลื่อนขึ้น 1 octave (X)">oct +</button>
+        <button class="key" id="oct-down" data-tip="เลื่อนลง 1 octave (Z)">oct −</button>
+      </div>
+      <div class="piano" id="piano"></div>
+    </div>
+    <div class="view steps" id="view-steps" role="tabpanel" aria-labelledby="tab-steps" hidden>
+      <div class="roll" id="roll"></div>
+      <button class="key" id="clear" data-tip="ลบโน้ตทั้งหมดใน pattern">clear</button>
+    </div>
+    <div class="view source" id="view-file" role="tabpanel" aria-labelledby="tab-file" hidden>
+      <label class="key pick">choose file<input type="file" id="file" accept="audio/*"></label>
+      <button class="key" id="file-play" disabled>play</button>
+      <div class="track">
+        <p id="file-status">เลือกไฟล์ MP3 หรือ WAV ไฟล์จะอยู่ในเครื่องคุณเท่านั้น</p>
+        <input type="range" id="seek" min="0" max="1" step="any" value="0" disabled aria-label="Position">
+      </div>
+      <div class="bpm" data-tip="จังหวะของเพลงที่วัดจากเสียงจริง ใช้เวลาฟังราว 6 วินาที บางเพลงอาจอ่านได้ครึ่งหรือสองเท่าของจริง"><output id="file-bpm"></output><small id="file-bpm-note"></small></div>
+      <label class="vol">file volume<input type="range" id="file-volume" min="0" max="1" step="0.01" value="0.8"></label>
+    </div>
+    <div class="view source" id="view-share" role="tabpanel" aria-labelledby="tab-share" hidden>
+      <button class="key" id="share">share a tab</button>
+      <div class="track">
+        <p id="share-status" role="status"></p>
+        <p class="hint">ใช้ได้บน Chrome และ Edge: เลือกแท็บ YouTube แล้วเปิด “แชร์เสียงของแท็บด้วย” เสียงยังดังจากแท็บเดิม ที่นี่แสดงเฉพาะกราฟ</p>
+      </div>
+      <div class="bpm" data-tip="จังหวะของเพลงที่วัดจากเสียงจริง ใช้เวลาฟังราว 6 วินาที บางเพลงอาจอ่านได้ครึ่งหรือสองเท่าของจริง"><output id="share-bpm"></output><small id="share-bpm-note"></small></div>
+    </div>
+  </section>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

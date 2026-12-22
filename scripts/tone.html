@@ -1,0 +1,18 @@
+<!doctype html><title>TONE-SOURCE</title><p>660 Hz test tone for scripts/e2e.mjs</p>
+<script>
+  window.startTone = async () => {
+    const ctx = new AudioContext(), osc = new OscillatorNode(ctx, { frequency: 660 });
+    osc.connect(new GainNode(ctx, { gain: 0.06 })).connect(ctx.destination);
+    osc.start();
+    await ctx.resume();
+  };
+  // Adds a 100 bpm noise beat on top of the tone.
+  window.startBeat = () => {
+    const ctx = new AudioContext(), rate = ctx.sampleRate, buffer = ctx.createBuffer(1, Math.round(rate * 0.6), rate);
+    const d = buffer.getChannelData(0);
+    for (let i = 0; i < rate * 0.1; i++) d[i] = (Math.random() * 2 - 1) * 0.12 * Math.exp((-i / rate) * 40);
+    const src = new AudioBufferSourceNode(ctx, { buffer, loop: true });
+    src.connect(ctx.destination);
+    src.start();
+  };
+</script>
