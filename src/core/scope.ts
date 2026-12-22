@@ -1,21 +1,15 @@
 /**
- * TODO(you) 1: hold the waveform still.
- *
- * Return the first index i in 1..searchLength-1 where the wave crosses zero going UP:
- * the sample before i is below 0 and the sample at i is 0 or above. Return 0 if there is none.
- * Until this is written the waveform drifts sideways.
+ * Holds the waveform still: the first index in 1..searchLength-1 where the wave crosses zero going up,
+ * so every frame starts at the same point of the cycle. 0 when there is no such crossing.
  */
 export function findTriggerOffset(samples: Float32Array, searchLength: number): number {
-  void samples; void searchLength;
+  for (let i = 1; i < searchLength; i++) {
+    if (samples[i - 1] < 0 && samples[i] >= 0) return i;
+  }
   return 0;
 }
 
-/**
- * TODO(you) 2: turn one left/right sample pair into a vectorscope point (y points up).
- *
- * Rotate by 45 degrees: x = (right - left) / sqrt(2), y = (left + right) / sqrt(2).
- * Mono (left = right) must land on x = 0. Until this is written mono draws a diagonal.
- */
+/** Turns a left/right pair into a vectorscope point (y up), rotated 45 degrees so mono is a vertical line. */
 export function stereoToXY(left: number, right: number): { x: number; y: number } {
-  return { x: left, y: right };
+  return { x: (right - left) * Math.SQRT1_2, y: (left + right) * Math.SQRT1_2 };
 }

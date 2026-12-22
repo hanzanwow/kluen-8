@@ -3,69 +3,85 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>kluen 8 · synth and audio visual studio</title>
+  <title>kluen 8 · audio analyzer</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ff5c1a'/><path d='M5 21 16 10v11l11-11' fill='none' stroke='%231c2224' stroke-width='3.5'/></svg>">
 </head>
 <body>
 <main class="device">
-  <header class="side">
-    <h1>kluen<b>8</b></h1>
-    <div class="grille" aria-hidden="true"></div>
-    <button id="fullscreen" class="key" data-tip="ดูกราฟทั้งหมดแบบเต็มจอ กด Esc เพื่อออก ยังเล่นคีย์และกด Space ได้">full screen</button>
-    <button id="freeze" class="key" aria-pressed="false" data-tip="หยุดภาพกราฟทั้งหมดไว้ดู เสียงยังเล่นต่อ"><i class="led"></i>freeze</button>
-  </header>
-
   <section class="screen" aria-label="Graphs">
-    <button class="graph" id="wave" data-tip="รูปคลื่นเสียงจริงในช่วง 20 มิลลิวินาที คลิกเพื่อขยาย"><span>wave</span><canvas></canvas></button>
-    <button class="graph" id="envelope" data-tip="บน: เส้น ADSR จุดส้มคือโน้ตที่กำลังดัง ล่าง: ความดังจริงใน 6 วินาทีที่ผ่านมา"><span>envelope</span><canvas></canvas></button>
-    <button class="graph" id="spectrum" data-tip="เสียงมีความถี่ไหนดังแค่ไหน ซ้ายทุ้ม ขวาแหลม เส้นจางคือค่าสูงสุดที่ค่อยๆ ตก"><span>spectrum</span><canvas></canvas></button>
-    <button class="graph" id="vectorscope" data-tip="ความกว้างของเสียงซ้าย-ขวา เส้นตั้งคือ mono ยิ่งบานออกยิ่งกว้าง"><span>vectorscope</span><canvas></canvas></button>
+    <div class="tile" id="spectrum">
+      <div class="head">
+        <span data-tip="เสียงมีความถี่ไหนดังแค่ไหน ซ้ายทุ้ม ขวาแหลม เส้นจางคือค่าสูงสุดที่ค่อยๆ ตก ชี้เมาส์บนกราฟเพื่ออ่านค่า">spectrum</span>
+        <label data-tip="ค่ามากแยกเสียงทุ้มได้ละเอียดขึ้น ค่าน้อยตอบสนองเร็วขึ้น">FFT
+          <select id="fft"><option>2048</option><option>4096</option><option selected>8192</option><option>16384</option></select></label>
+      </div>
+      <button class="graph" aria-label="Expand spectrum"><canvas></canvas></button>
+    </div>
+    <div class="tile" id="spectrogram">
+      <div class="head"><span data-tip="spectrum ที่ผ่านมา 12 วินาที เสียงใหม่อยู่บนสุดแล้วไหลลง สียิ่งสว่างยิ่งดัง ใช้แกนความถี่เดียวกับกราฟด้านบน">spectrogram</span></div>
+      <button class="graph" aria-label="Expand spectrogram"><canvas></canvas></button>
+    </div>
+    <div class="tile" id="wave">
+      <div class="head"><span data-tip="รูปคลื่นเสียงจริงในช่วง 20 มิลลิวินาที">wave</span></div>
+      <button class="graph" aria-label="Expand wave"><canvas></canvas></button>
+    </div>
+    <div class="tile" id="loudness">
+      <div class="head">
+        <span data-tip="แท่ง L R คือยอดสัญญาณซ้ายขวา M S คือความดังที่หูรู้สึก เส้นขาวคือ -14 LUFS ซึ่ง YouTube และ Spotify ใช้ปรับเพลง">loudness</span>
+        <button id="reset" data-tip="เริ่มวัด integrated และ true peak ใหม่ ใช้เมื่อเปลี่ยนวิดีโอในแท็บที่แชร์">reset</button>
+      </div>
+      <div class="meters">
+        <button class="graph" aria-label="Expand loudness"><canvas></canvas></button>
+        <dl>
+          <div class="main" data-tip="ความดังเฉลี่ยตั้งแต่เริ่มเล่น โดยไม่นับช่วงเงียบ"><dt>integrated</dt><dd><output id="integrated">--</output> LUFS</dd></div>
+          <div data-tip="ความดังใน 3 วินาทีล่าสุด"><dt>short-term</dt><dd><output id="shortTerm">--</output></dd></div>
+          <div data-tip="ความดังใน 0.4 วินาทีล่าสุด"><dt>momentary</dt><dd><output id="momentary">--</output></dd></div>
+          <div data-tip="ยอดคลื่นสูงสุดรวมจุดที่อยู่ระหว่างตัวอย่างเสียง สีแดงคือเกิน -1 dBTP เสี่ยงเสียงแตก"><dt>true peak</dt><dd><output id="truePeak">--</output></dd></div>
+        </dl>
+      </div>
+    </div>
+    <div class="tile" id="vectorscope">
+      <div class="head">
+        <span data-tip="ความกว้างของเสียงซ้าย-ขวา เส้นตั้งคือ mono ยิ่งบานออกยิ่งกว้าง">vectorscope</span>
+        <span data-tip="+1 ซ้ายขวาเหมือนกัน 0 ไม่เกี่ยวกัน ติดลบคือสวนทาง เสียงบางส่วนอาจหายเมื่อฟังแบบ mono">correlation <output id="correlation">--</output></span>
+      </div>
+      <button class="graph" aria-label="Expand vectorscope and correlation"><canvas></canvas></button>
+    </div>
     <button id="exit-fullscreen">exit full screen</button>
   </section>
 
-  <aside class="controls">
-    <div id="presets" class="presets"></div>
-    <button id="play" class="key play" aria-label="Play sequencer" data-tip="เล่นหรือหยุด sequencer (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tri" d="M6 3.5v17L20.5 12z"/><path class="sq" d="M5 5h14v14H5z"/></svg></button>
-  </aside>
-
-  <section class="panel" id="panel" aria-label="Sound controls"></section>
-
-  <nav class="tabs" role="tablist" aria-label="Sound source">
-    <button class="key" role="tab" id="tab-keys" aria-controls="view-keys" aria-selected="true">keys</button>
-    <button class="key" role="tab" id="tab-steps" aria-controls="view-steps" aria-selected="false">sequencer</button>
-    <button class="key" role="tab" id="tab-file" aria-controls="view-file" aria-selected="false">audio file</button>
-    <button class="key" role="tab" id="tab-share" aria-controls="view-share" aria-selected="false">share tab</button>
-  </nav>
-
-  <section class="tray">
-    <div class="view keys" id="view-keys" role="tabpanel" aria-labelledby="tab-keys">
-      <div class="octave">
-        <button class="key" id="oct-up" data-tip="เลื่อนขึ้น 1 octave (X)">oct +</button>
-        <button class="key" id="oct-down" data-tip="เลื่อนลง 1 octave (Z)">oct −</button>
+  <section class="deck">
+    <header>
+      <h1>kluen<b>8</b></h1>
+      <div class="grille" aria-hidden="true"></div>
+    </header>
+    <nav class="stack" role="tablist" aria-label="Sound source">
+      <button class="key" role="tab" id="tab-file" aria-controls="view-file" aria-selected="true">audio file</button>
+      <button class="key" role="tab" id="tab-share" aria-controls="view-share" aria-selected="false">share tab</button>
+    </nav>
+    <div class="tray">
+      <div class="view" id="view-file" role="tabpanel" aria-labelledby="tab-file">
+        <label class="key pick">choose file<input type="file" id="file" accept="audio/*"></label>
+        <button class="key play" id="file-play" disabled aria-label="Play" data-tip="เล่นหรือหยุดไฟล์เพลง (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tri" d="M6 3.5v17L20.5 12z"/><path class="bars" d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg></button>
+        <div class="track">
+          <p id="file-status">เลือกไฟล์ MP3 หรือ WAV ไฟล์จะอยู่ในเครื่องคุณเท่านั้น</p>
+          <input type="range" id="seek" min="0" max="1" step="any" value="0" disabled aria-label="Position">
+        </div>
+        <div class="lcd" id="file-lcd" data-tip="ความเร็วของเพลง อ่านจากทั้งไฟล์ เพลงที่ยาวเกิน 15 นาทีจะวัดสดระหว่างเล่น บางเพลงอาจอ่านได้ครึ่งหรือสองเท่าของจริง"></div>
+        <label class="vol" data-tip="ความดังที่ออกลำโพง ไม่มีผลกับค่าที่วัด">volume<input type="range" id="file-volume" min="0" max="1" step="0.01" value="0.8"></label>
       </div>
-      <div class="piano" id="piano"></div>
-    </div>
-    <div class="view steps" id="view-steps" role="tabpanel" aria-labelledby="tab-steps" hidden>
-      <div class="roll" id="roll"></div>
-      <button class="key" id="clear" data-tip="ลบโน้ตทั้งหมดใน pattern">clear</button>
-    </div>
-    <div class="view source" id="view-file" role="tabpanel" aria-labelledby="tab-file" hidden>
-      <label class="key pick">choose file<input type="file" id="file" accept="audio/*"></label>
-      <button class="key" id="file-play" disabled>play</button>
-      <div class="track">
-        <p id="file-status">เลือกไฟล์ MP3 หรือ WAV ไฟล์จะอยู่ในเครื่องคุณเท่านั้น</p>
-        <input type="range" id="seek" min="0" max="1" step="any" value="0" disabled aria-label="Position">
+      <div class="view" id="view-share" role="tabpanel" aria-labelledby="tab-share" hidden>
+        <button class="key" id="share">share a tab</button>
+        <div class="track">
+          <p id="share-status" role="status"></p>
+          <p class="hint">เลือกแท็บ YouTube แล้วเปิด “แชร์เสียงของแท็บด้วย” ตั้งเสียงใน YouTube เป็น 100% เพื่อให้ค่า LUFS ถูกต้อง และแยกไว้อีกหน้าต่าง เพราะกราฟหยุดเมื่อหน้านี้ถูกซ่อน</p>
+        </div>
+        <div class="lcd" id="share-lcd" data-tip="ความเร็วของเพลง วัดสดจากเสียงในแท็บ ใช้เวลาฟังราว 6 วินาที บางเพลงอาจอ่านได้ครึ่งหรือสองเท่าของจริง"></div>
       </div>
-      <div class="bpm" data-tip="จังหวะของเพลงที่วัดจากเสียงจริง ใช้เวลาฟังราว 6 วินาที บางเพลงอาจอ่านได้ครึ่งหรือสองเท่าของจริง"><output id="file-bpm"></output><small id="file-bpm-note"></small></div>
-      <label class="vol">file volume<input type="range" id="file-volume" min="0" max="1" step="0.01" value="0.8"></label>
     </div>
-    <div class="view source" id="view-share" role="tabpanel" aria-labelledby="tab-share" hidden>
-      <button class="key" id="share">share a tab</button>
-      <div class="track">
-        <p id="share-status" role="status"></p>
-        <p class="hint">ใช้ได้บน Chrome และ Edge: เลือกแท็บ YouTube แล้วเปิด “แชร์เสียงของแท็บด้วย” เสียงยังดังจากแท็บเดิม ที่นี่แสดงเฉพาะกราฟ</p>
-      </div>
-      <div class="bpm" data-tip="จังหวะของเพลงที่วัดจากเสียงจริง ใช้เวลาฟังราว 6 วินาที บางเพลงอาจอ่านได้ครึ่งหรือสองเท่าของจริง"><output id="share-bpm"></output><small id="share-bpm-note"></small></div>
+    <div class="stack">
+      <button id="fullscreen" class="key" data-tip="ดูกราฟทั้งหมดแบบเต็มจอ กด Esc เพื่อออก">full screen</button>
+      <button id="freeze" class="key" aria-pressed="false" data-tip="หยุดภาพและตัวเลขไว้ดู เสียงและการวัดยังเดินต่อ"><i class="led"></i>freeze</button>
     </div>
   </section>
 </main>

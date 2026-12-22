@@ -1,4 +1,3 @@
-// These fail until you write the two TODO functions in src/core/scope.ts.
 import { describe, expect, it } from 'vitest';
 import { findTriggerOffset, stereoToXY } from '../src/core/scope';
 

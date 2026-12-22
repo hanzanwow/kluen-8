@@ -1,70 +1,80 @@
-// Checks the real audio graph in a real browser. Usage: node scripts/e2e.mjs chromium|firefox [screenshot folder]
-import { createServer } from 'vite';
+// Checks the app in a real browser with sounds whose correct readings are known.
+// Usage: node scripts/e2e.mjs chromium|chrome|firefox [screenshot folder] [--built]
+// --built tests the production build (run `npm run build` first) and only the measurement sections.
+import { createServer, preview } from 'vite';
 import * as playwright from 'playwright';
 
-const [name = 'chromium', shots] = process.argv.slice(2);
-const server = await createServer({ server: { port: 0 }, cacheDir: `node_modules/.vite-e2e-${name}`, logLevel: 'error' });
-await server.listen();
+const built = process.argv.includes('--built');
+const [name = 'chromium', shots] = process.argv.slice(2).filter((a) => a !== '--built');
+const label = built ? `${name} built` : name;
+const server = built
+  ? await preview({ preview: { port: 4400 }, logLevel: 'error' })
+  : await createServer({ server: { port: 0 }, cacheDir: `node_modules/.vite-e2e-${name}`, logLevel: 'error' });
+if (!built) await server.listen();
 const url = `http://localhost:${server.httpServer.address().port}`;
-const browser = await playwright[name].launch(name === 'chromium'
-  ? { channel: 'chromium', ignoreDefaultArgs: ['--mute-audio'], args: // muting would also silence tab capture
-      ['--autoplay-policy=no-user-gesture-required', '--auto-select-tab-capture-source-by-title=TONE-SOURCE'] }
-  : { firefoxUserPrefs: { 'media.autoplay.default': 0 } });
+
+const isFirefox = name === 'firefox';
+const kind = isFirefox ? playwright.firefox : playwright.chromium;
+const channel = isFirefox ? {} : { channel: name };
+const browser = await kind.launch(isFirefox
+  ? { firefoxUserPrefs: { 'media.autoplay.default': 0 } }
+  : { ...channel, ignoreDefaultArgs: ['--mute-audio'], args: // muting would also silence tab capture
+      ['--autoplay-policy=no-user-gesture-required', '--auto-select-tab-capture-source-by-title=TONE-SOURCE'] });
+let strict;
 
 let failed = 0;
-let strict;
-const check = (label, ok, detail = '') => {
+const check = (what, ok, detail = '') => {
   if (!ok) failed++;
-  console.log(`${ok ? 'ok  ' : 'FAIL'} [${name}] ${label} ${detail}`);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} [${label}] ${what} ${detail}`);
 };
+const near = (value, want, within) => Math.abs(Number(value) - want) <= within;
 
-function wav(channels, seconds, hz, level) {
-  const rate = 44100, frames = rate * seconds, b = Buffer.alloc(44 + frames * channels * 2);
+/** 16-bit stereo WAV from a function of time. Return one number for mono. */
+function wav(seconds, sound, rate = 48000) {
+  const channels = [sound(0, 0)].flat().length, frames = Math.round(rate * seconds);
+  const b = Buffer.alloc(44 + frames * channels * 2);
   b.write('RIFF', 0); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
   b.writeUInt16LE(1, 20); b.writeUInt16LE(channels, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * channels * 2, 28);
   b.writeUInt16LE(channels * 2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(b.length - 44, 40);
-  for (let i = 0; i < frames; i++) for (let c = 0; c < channels; c++) {
-    b.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / rate) * level * 32767), 44 + (i * channels + c) * 2);
+  for (let i = 0; i < frames; i++) {
+    [sound(i / rate, i)].flat().forEach((v, c) => b.writeInt16LE(Math.round(v * 32767), 44 + (i * channels + c) * 2));
   }
   return b;
 }
-
+const sine = (hz, level) => (t) => level * Math.sin(2 * Math.PI * hz * t);
 /** A decaying 60 Hz kick on every beat with a click on the off-beat. */
-function beatWav(bpm, seconds) {
-  const b = wav(1, seconds, 60, 0), rate = 44100, beat = 60 / bpm;
-  for (let i = 0; i < rate * seconds; i++) {
-    const t = (i / rate) % beat, off = ((i / rate) + beat / 2) % beat;
-    const v = 0.6 * Math.exp(-t * 18) * Math.sin(2 * Math.PI * 60 * t) + 0.1 * Math.exp(-off * 120) * Math.sin(2 * Math.PI * 6000 * off);
-    b.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
-  }
-  return b;
-}
-const readBpm = async (page, id, want) => {
-  await page.waitForFunction(([id, want]) => Math.abs(Number(document.querySelector(id).textContent) - want) <= 1, [id, want], { timeout: 14000 }).catch(() => {});
-  return page.locator(id).textContent();
+const beat = (bpm) => (time) => {
+  const length = 60 / bpm, t = time % length, off = (time + length / 2) % length;
+  return 0.6 * Math.exp(-t * 18) * Math.sin(2 * Math.PI * 60 * t) + 0.1 * Math.exp(-off * 120) * Math.sin(2 * Math.PI * 6000 * off);
 };
 
-/** Peaks over `ms`: left, right, |left-right|, speakers, and the strongest frequency. */
-const listen = (page, ms = 600) => page.evaluate(async (ms) => {
-  const { engine } = window.studio;
-  const out = (window.speakerTap ??= (() => { const a = engine.ctx.createAnalyser(); a.fftSize = 4096; engine.master.connect(a); return a; })());
-  const l = new Float32Array(4096), r = new Float32Array(4096), o = new Float32Array(4096);
-  const res = { left: 0, right: 0, diff: 0, speakers: 0, hz: 0 };
-  const max = (k, v) => { res[k] = Math.max(res[k], Math.abs(v)); };
-  const end = performance.now() + ms;
-  while (performance.now() < end) {
-    engine.readStereo(l, r); out.getFloatTimeDomainData(o);
-    for (let i = 0; i < 4096; i++) { max('left', l[i]); max('right', r[i]); max('diff', l[i] - r[i]); max('speakers', o[i]); }
-    await new Promise((f) => setTimeout(f, 30));
-  }
-  const bins = new Float32Array(engine.spectrum.frequencyBinCount);
-  engine.spectrum.getFloatFrequencyData(bins);
-  res.hz = (bins.indexOf(Math.max(...bins)) * engine.ctx.sampleRate) / engine.spectrum.fftSize;
-  return res;
-}, ms);
-const fmt = (r) => Object.entries(r).map(([k, v]) => `${k}=${v.toFixed(3)}`).join(' ');
-const set = (page, params) => page.evaluate((p) => { Object.assign(window.studio.state.params, p); window.studio.engine.apply(window.studio.state.params); }, params);
-const quiet = (page) => page.waitForFunction(() => window.studio.engine.voices.length === 0, null, { timeout: 9000 });
+const open = async (page, buffer, play = true) => {
+  await page.setInputFiles('#file', { name: 'test.wav', mimeType: 'audio/wav', buffer });
+  await page.locator('#file-play:enabled').waitFor();
+  if (play) await page.locator('#file-play').click();
+};
+const text = (page, id) => page.locator(`#${id}`).textContent();
+const settle = async (page, id, want, within, timeout = 14000) => {
+  await page.waitForFunction(([id, want, within]) => Math.abs(Number(document.getElementById(id).textContent) - want) <= within,
+    [id, want, within], { timeout }).catch(() => {});
+  return text(page, id);
+};
+/** Points at a frequency on the spectrum and returns the loudest reading around it, from the app's own data. */
+const spectrumPeak = (page) => page.evaluate(() => {
+  const { engine } = window.studio, n = engine.spectrumLeft.frequencyBinCount;
+  const l = new Float32Array(n), r = new Float32Array(n);
+  engine.spectrumLeft.getFloatFrequencyData(l); engine.spectrumRight.getFloatFrequencyData(r);
+  const both = l.map((v, i) => Math.max(v, r[i])), top = Math.max(...both);
+  return { hz: (both.indexOf(top) * engine.ctx.sampleRate) / 2 / n, db: top + 13.56 };
+});
+/** Counts pixels of a graph that are bright, as a sign that something is drawn. */
+const ink = (page, id) => page.evaluate((id) => {
+  const c = document.querySelector(`#${id} canvas`);
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 2] < 140 && d[i + 3] > 200) n++;
+  return n;
+}, id);
 
 /** Each section gets its own page and storage, so they can all run at the same time. */
 async function section(title, run, from = browser) {
@@ -84,226 +94,250 @@ async function section(title, run, from = browser) {
   }
 }
 
-try {
-  const sections = [
-    section('layout', async (page) => {
-  for (const [width, height] of [[1366, 650], [1440, 900], [1920, 960]]) {
-    await page.setViewportSize({ width, height });
-    const fits = await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth);
-    check(`fits ${width}x${height} without scrolling`, fits);
-  }
-
-    }),
-    section('keys', async (page) => {
-  await page.getByRole('button', { name: 'pure tone' }).click();
-  await page.keyboard.down('KeyA');
-  await page.waitForTimeout(300);
-  let r = await listen(page);
-  check('key A sounds C3 (130.8 Hz)', r.left > 0.05 && Math.abs(r.hz - 130.8) < 7, fmt(r));
-  await page.keyboard.up('KeyA');
-  await quiet(page);
-  check('voice ends after release', true);
-
-  await set(page, { oscA: 'sawtooth', oscB: 'square', detune: 20, width: 0, delay: 0.5, reverb: 0.8, attack: 0.01, sustain: 0.8, release: 0.2 });
-  await page.waitForTimeout(150);
-  await page.keyboard.down('KeyA');
-  await page.waitForTimeout(400);
-  r = await listen(page);
-  check('width 0 is true mono with reverb on', r.left > 0.05 && r.diff < 1e-3, fmt(r));
-  await set(page, { width: 1 });
-  await page.waitForTimeout(150);
-  r = await listen(page);
-  check('width 1 is stereo', r.diff > 0.05, fmt(r));
-  const loud = r.left;
-  await set(page, { volume: 0 });
-  await page.waitForTimeout(250);
-  r = await listen(page);
-  check('master volume silences speakers, not graphs', r.speakers < 1e-3 && r.left > loud * 0.6, fmt(r));
-  await set(page, { volume: 0.7, delay: 0, reverb: 0 });
-  await page.keyboard.up('KeyA');
-  await quiet(page);
-
-    }),
-    section('file', async (page) => {
-    let r;
-  await page.getByRole('tab', { name: 'audio file' }).click();
-  await page.setInputFiles('#file', { name: 'mono.wav', mimeType: 'audio/wav', buffer: wav(1, 12, 440, 0.5) });
-  await page.locator('#file-play:enabled').click();
-  await page.waitForTimeout(700);
-  r = await listen(page);
-  check('mono file reaches both channels equally', r.left > 0.2 && r.diff < 1e-3 && Math.abs(r.hz - 440) < 7, fmt(r));
-
-  await set(page, { oscA: 'sawtooth', oscB: 'sawtooth', cutoff: 18000, resonance: 3, sustain: 1, width: 1, delay: 0.8, reverb: 1, synth: 1, volume: 1 });
-  await page.setInputFiles('#file', { name: 'loud.wav', mimeType: 'audio/wav', buffer: wav(2, 12, 220, 0.95) });
-  check('swapping files resets the play label', (await page.locator('#file-play').textContent()) === 'play');
-  await page.locator('#file-play:enabled').click();
-  const keys = ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL'];
-  for (const k of keys) await page.keyboard.down(k);
-  const count = await page.evaluate(() => window.studio.engine.voices.length);
-  check('nine keys keep eight voices', count === 8, `voices=${count}`);
-  r = await listen(page, 1500);
-  check('eight voices plus a loud file do not clip', Math.max(r.left, r.right) <= 1, fmt(r));
-  for (const k of keys) await page.keyboard.up(k);
-  await page.evaluate(() => window.studio.player.pause());
-  await quiet(page);
-
-    }),
-    section('sequencer', async (page) => {
-  await page.getByRole('button', { name: 'glass saw' }).click();
-  await page.getByRole('tab', { name: 'sequencer' }).click();
-  await page.keyboard.press('Space');
-  const heads = new Set();
-  for (let i = 0; i < 25; i++) { heads.add(await page.evaluate(() => window.studio.sequencer.playhead())); await page.waitForTimeout(50); }
-  check('sequencer moves through steps', heads.size >= 6, [...heads].join(','));
-  if (shots) {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.waitForTimeout(1500);
-    await page.screenshot({ path: `${shots}/${name}-steps.png` });
-    await page.setViewportSize({ width: 1366, height: 650 });
-    await page.getByRole('tab', { name: 'keys' }).click();
-    await page.waitForTimeout(800);
-    await page.screenshot({ path: `${shots}/${name}-keys.png` });
-    await page.getByRole('tab', { name: 'share tab' }).click();
-    await page.locator('#vectorscope').click();
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: `${shots}/${name}-share.png` });
-    await page.locator('#vectorscope').click();
-  }
-  await page.keyboard.press('Space');
-  const cell = page.getByRole('button', { name: 'step 2 b4', exact: true });
-  await page.getByRole('tab', { name: 'sequencer' }).click();
-  await cell.click();
-  await page.waitForTimeout(400);
-  await page.reload();
-  check('pattern survives a reload', (await cell.count(), await page.locator('[aria-label="step 2 b4"]').getAttribute('aria-pressed')) === 'true');
-
-    }),
-    section('tempo', async (page) => {
-      await page.getByRole('tab', { name: 'audio file' }).click();
-      await page.setInputFiles('#file', { name: 'beat.wav', mimeType: 'audio/wav', buffer: beatWav(128, 30) });
-      await page.locator('#file-play:enabled').click();
-      await page.waitForTimeout(300);
-      check('tempo says it is listening at first', (await page.locator('#file-bpm').textContent()) === '--');
-      await page.keyboard.press('Space'); // the 108 bpm sequencer plays along and must not count
-      await page.locator('#file-volume').fill('0.1');
-      const first = await readBpm(page, '#file-bpm', 128);
-      check('file tempo is 128 while the synth plays at 108', first === '128', first);
-      if (shots) await page.screenshot({ path: `${shots}/${name}-tempo.png` });
-      await page.setInputFiles('#file', { name: 'slow.wav', mimeType: 'audio/wav', buffer: beatWav(90, 30) });
-      await page.waitForTimeout(200);
-      check('a new file clears the old tempo', (await page.locator('#file-bpm').textContent()) === '--');
-      await page.locator('#file-play:enabled').click();
-      const second = await readBpm(page, '#file-bpm', 90);
-      check('the next file reads 90', second === '90', second);
-    }),
-    section('controls', async (page) => {
-      const cutoff = () => page.evaluate(() => window.studio.state.params.cutoff);
-      const drag = async (locator, dy) => {
-        const b = await locator.boundingBox();
-        await page.mouse.move(b.x + b.width / 2, b.y + 30);
-        await page.mouse.down();
-        await page.mouse.move(b.x + b.width / 2, b.y + 30 + dy, { steps: 5 });
-        await page.mouse.up();
-      };
-      const before = await cutoff();
-      const knob = page.getByRole('slider', { name: 'cutoff' });
-      await drag(knob, 60);
-      const lower = await cutoff();
-      await knob.dblclick();
-      check('knob drags down and double-click resets', lower < before / 2 && Math.abs((await cutoff()) - before) < 1, `${before} -> ${lower}`);
-
-      const key = await page.locator('[data-note="55"]').boundingBox();
-      await page.mouse.move(key.x + key.width / 2, key.y + key.height - 15);
-      await page.mouse.down();
-      await page.waitForTimeout(400);
-      const held = await page.evaluate(() => window.studio.engine.voices.map((v) => v.note));
-      check('mouse plays the piano', held.join() === '55', held.join());
-
-      const ink = () => page.evaluate(() => {
-        const c = document.querySelector('#spectrum canvas');
-        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-        let n = 0;
-        for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 2] < 120 && d[i + 3] > 200) n++;
-        return n;
-      });
-      await page.mouse.up();
-      await page.locator('#freeze').click();
-      await page.locator('#spectrum').click();
-      await page.waitForTimeout(300);
-      const first = await ink();
-      await page.waitForTimeout(500);
-      check('a frozen graph keeps its picture when expanded', first > 100 && first === (await ink()), `pixels=${first}`);
-
-      await page.getByRole('tab', { name: 'audio file' }).click();
-      await page.locator('#file-volume').click();
-      await page.keyboard.press('Space');
-      check('Space plays after using a slider', await page.evaluate(() => window.studio.sequencer.playing));
-      await page.keyboard.press('Space');
-      await page.locator('#file').focus();
-      await page.setInputFiles('#file', { name: 'a.wav', mimeType: 'audio/wav', buffer: wav(1, 1, 440, 0.1) });
-      await page.keyboard.press('Space');
-      check('Space plays after choosing a file', await page.evaluate(() => window.studio.sequencer.playing));
-    }),
-  ];
-  // Default autoplay policy: the very first gesture must already make sound.
-  strict = await playwright[name].launch(name === 'chromium' ? { channel: 'chromium' } : {});
-  const gestures = {
-    'a note key': (page) => page.keyboard.down('KeyA'),
-    'the play button': (page) => page.locator('#play').click(),
-    Space: (page) => page.keyboard.press('Space'),
-  };
-  for (const [label, act] of Object.entries(gestures)) {
-    sections.push(section('first gesture', async (page) => {
-      await act(page);
-      await page.waitForTimeout(500);
-      const r = await listen(page);
-      const audio = await page.evaluate(() => window.studio.engine.ctx.state);
-      check(`first gesture on ${label} makes sound`, audio === 'running' && r.left > 0.05, `${audio} ${fmt(r)}`);
-    }, strict));
-  }
-  await Promise.all(sections);
-  // Alone: Firefox refuses full screen when another page takes focus at that moment.
-  await section('fullscreen', async (page) => {
-      const isFull = () => page.evaluate(() => document.fullscreenElement?.classList.contains('screen') ?? false);
-      await page.locator('#wave').click(); // one graph expanded: full screen must still show all four
-      await page.locator('#fullscreen').click({ timeout: 3000 });
-      await page.waitForTimeout(500);
-      const view = await page.evaluate(() => ({
-        graphs: [...document.querySelectorAll('.graph')].filter((g) => g.offsetWidth > innerWidth * 0.45 && g.offsetHeight > innerHeight * 0.45).length,
-        fills: document.querySelector('.screen').offsetWidth === innerWidth && document.querySelector('.screen').offsetHeight === innerHeight,
-      }));
-      check('full screen fills the display with all four graphs', (await isFull()) && view.fills && view.graphs === 4, JSON.stringify(view));
-      await page.keyboard.press('Space');
-      await page.waitForTimeout(700);
-      check('Space still plays in full screen', (await isFull()) && (await page.evaluate(() => window.studio.sequencer.playing)));
-      if (shots) await page.screenshot({ path: `${shots}/${name}-full.png` });
-      await page.locator('#exit-fullscreen').click();
-      await page.waitForTimeout(400);
-      check('the exit button leaves full screen', !(await isFull()) && !(await page.locator('#exit-fullscreen').isVisible()));
-    });
-  // Real tab capture; the picker is answered by a launch flag that only Chromium has.
-  // Runs last and alone: a busy machine makes captured audio stutter, which smears the measured pitch.
-  if (name === 'chromium') await section('tab', async (page) => {
-    let r;
-  await page.getByRole('tab', { name: 'share tab' }).click();
-    const other = await page.context().newPage();
-    await other.goto(`${url}/scripts/tone.html`);
-    await other.evaluate(() => window.startTone());
-    await page.bringToFront();
-    await page.locator('#share').click();
-    await page.waitForFunction(() => document.querySelector('#share-status').textContent.includes('กำลังรับ') || !document.querySelector('#share').disabled, null, { timeout: 8000 });
-    await page.waitForTimeout(900);
-    r = await listen(page);
-    console.log('     status:', await page.locator('#share-status').textContent());
-    check('real tab audio reaches the graphs', r.left > 0.02 && Math.abs(r.hz - 660) < 10, fmt(r));
-    check('real tab audio is not replayed on the speakers', r.speakers < 1e-3, fmt(r));
-    await other.evaluate(() => window.startBeat());
-    const bpm = await readBpm(page, '#share-bpm', 100);
-    check('shared tab tempo is 100', Math.abs(bpm - 100) <= 1, bpm);
-    await other.close();
+const measuring = () => [
+  section('loudness', async (page) => {
+    const level = 10 ** (-23 / 20);
+    await open(page, wav(20, (t) => [sine(1000, level)(t), sine(1000, level)(t)]));
+    const i = await settle(page, 'integrated', -23, 0.1);
+    check('1 kHz stereo sine at -23 dBFS reads -23.0 LUFS (EBU Tech 3341, case 1)', near(i, -23, 0.1), i);
+    const s = await settle(page, 'shortTerm', -23, 0.1);
+    check('short-term and momentary agree', near(s, -23, 0.1) && near(await text(page, 'momentary'), -23, 0.1), s);
+    check('identical sides correlate at +1', (await settle(page, 'correlation', 1, 0.01)) === '+1.00', await text(page, 'correlation'));
+    await page.locator('#file-volume').fill('0.05');
+    await page.waitForTimeout(1000);
+    check('turning the volume down does not change the reading', near(await text(page, 'momentary'), -23, 0.1), await text(page, 'momentary'));
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(400);
+    const held = await text(page, 'integrated');
     await page.waitForTimeout(500);
-    check('closing the tab ends sharing', (await page.locator('#share').textContent()) === 'share a tab');
+    check('pausing keeps the numbers', near(held, -23, 0.1) && held === (await text(page, 'integrated')), held);
+    await page.locator('#reset').click();
+    await page.waitForTimeout(100);
+    check('reset clears the numbers', (await text(page, 'integrated')) === '--');
+  }),
+  section('true peak', async (page) => {
+    const rate = await page.evaluate(() => new AudioContext().sampleRate); // no resampling, or the test means nothing
+    await open(page, wav(8, (_, i) => 0.5 * Math.sin((Math.PI / 2) * i + Math.PI / 4), rate));
+    await page.waitForTimeout(1500);
+    const p = await text(page, 'truePeak');
+    check('true peak finds -6.0 between samples that only reach -9.0', near(p, -6, 0.3), p);
+  }),
+  section('tempo', async (page) => {
+    await open(page, wav(30, beat(128)), false);
+    const first = await settle(page, 'file-lcd-bpm', 128, 1);
+    check('a 128 bpm file reads 128 without being played', first === '128', first);
+    const lit = await page.locator('#file-lcd path.lit').evaluateAll((bars) => bars.map((b) => b.dataset.bar).sort().join(' '));
+    check('the display spells 128', lit === '0b 0c 1a 1b 1d 1e 1g 2a 2b 2c 2d 2e 2f 2g', lit);
+    // Two quick choices: only the last file may be shown.
+    await open(page, wav(120, (t) => (t < 40 ? 0.2 * Math.sin(1400 * t) : beat(110)(t))), false);
+    await open(page, wav(60, (t) => (t < 25 ? 0.2 * Math.sin(1400 * t) : beat(90)(t))), false);
+    const second = await settle(page, 'file-lcd-bpm', 90, 1);
+    await page.waitForTimeout(1500);
+    check('a song with a beatless intro reads 90, even when chosen in a hurry', second === '90' && (await text(page, 'file-lcd-bpm')) === '90', second);
+    await open(page, wav(20, sine(440, 0.3)), false);
+    await page.waitForFunction(() => document.querySelector('#file-lcd small').textContent === 'จังหวะไม่ชัด', null, { timeout: 6000 });
+    check('a steady tone has no tempo', (await text(page, 'file-lcd-bpm')) === '--');
+  }),
+  section('long file', async (page) => {
+    await open(page, wav(16 * 60, (t) => (t < 25 ? beat(100)(t) : 0), 8000));
+    await page.waitForTimeout(1500);
+    check('a file over 15 minutes is measured while it plays', (await page.locator('#file-lcd small').textContent()) === 'กำลังฟัง');
+    const bpm = await settle(page, 'file-lcd-bpm', 100, 1);
+    check('and still reads 100', bpm === '100', bpm);
+  }),
+];
+
+const screens = () => [
+  section('layout', async (page) => {
+    for (const [width, height] of [[1366, 650], [1440, 900], [1920, 960]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(100);
+      const problem = await page.evaluate(() => {
+        if (document.documentElement.scrollHeight > innerHeight || document.documentElement.scrollWidth > innerWidth) return 'page scrolls';
+        for (const box of document.querySelectorAll('.tile, .view:not([hidden]), .track, dl, .stack')) {
+          if (box.scrollHeight > box.clientHeight + 1 || box.scrollWidth > box.clientWidth + 1) return `overflow in ${box.id || box.className || box.tagName}`;
+        }
+        return '';
+      });
+      check(`fits ${width}x${height}`, problem === '', problem);
+    }
+    await page.setViewportSize({ width: 1366, height: 650 });
+    for (const id of ['spectrum', 'spectrogram', 'wave', 'loudness', 'vectorscope']) {
+      await page.locator(`#${id} .graph`).click();
+      const share = await page.evaluate((id) => {
+        const t = document.getElementById(id), s = document.querySelector('.screen'), dl = t.querySelector('dl');
+        if (dl && dl.scrollHeight > dl.clientHeight + 1) return 0;
+        return (t.offsetWidth * t.offsetHeight) / (s.clientWidth * s.clientHeight);
+      }, id);
+      await page.locator(`#${id} .graph`).click();
+      check(`${id} expands over the whole screen and back`, share > 0.98 && (await page.locator('.tile:visible').count()) === 5, share.toFixed(2));
+    }
+  }),
+  section('stereo', async (page) => {
+    await open(page, wav(20, (t) => [sine(1000, 0.5)(t), -sine(1000, 0.5)(t)]));
+    const c = await settle(page, 'correlation', -1, 0.01);
+    check('opposite sides correlate at -1', c === '-1.00', c);
+    await page.waitForTimeout(500); // let the FFT window fill
+    const p = await spectrumPeak(page);
+    check('opposite sides still show in the spectrum at the right level', near(p.hz, 1000, 7) && near(p.db, -6, 1), JSON.stringify(p));
+    await page.locator('#fft').selectOption('2048');
+    await page.waitForTimeout(400);
+    const q = await spectrumPeak(page);
+    check('the spectrum survives a smaller FFT', near(q.hz, 1000, 25) && (await ink(page, 'spectrum')) > 50, JSON.stringify(q));
+    await open(page, wav(10, sine(440, 0.5)));
+    await page.waitForTimeout(700);
+    const mono = await page.evaluate(() => {
+      const l = new Float32Array(4096), r = new Float32Array(4096);
+      let diff = 0, top = 0;
+      for (let k = 0; k < 40; k++) { window.studio.engine.readStereo(l, r); l.forEach((v, i) => { diff = Math.max(diff, Math.abs(v - r[i])); top = Math.max(top, Math.abs(v)); }); }
+      return { diff, top };
+    });
+    const spread = await page.evaluate(() => {
+      const c = document.querySelector('#vectorscope canvas'), end = c.height - 40 * devicePixelRatio;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, end).data;
+      const xs = [], ys = [];
+      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 150 && d[i] < 90) { xs.push((i / 4) % c.width); ys.push(Math.floor(i / 4 / c.width)); }
+      const range = (v) => v.reduce((m, x) => Math.max(m, x), 0) - v.reduce((m, x) => Math.min(m, x), 1e9);
+      return { width: range(xs), height: range(ys) };
+    });
+    check('mono draws a vertical line', spread.height > 60 && spread.width <= 4, JSON.stringify(spread));
+    check('a mono file reaches both sides equally', mono.diff === 0 && mono.top > 0.4, JSON.stringify(mono));
+  }),
+  section('waterfall', async (page) => {
+    check('the waterfall starts empty', (await ink(page, 'spectrogram')) === 0);
+    await open(page, wav(20, (t) => 0.5 * Math.sin(2 * Math.PI * (300 * t + 150 * t * t))));
+    await page.waitForTimeout(2000);
+    await page.locator('#file-volume').click();
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(300);
+    const before = await ink(page, 'spectrogram');
+    await page.waitForTimeout(500);
+    check('Space pauses and the waterfall holds still', before > 100 && before === (await ink(page, 'spectrogram')), `pixels=${before}`);
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(800);
+    await page.locator('#freeze').click();
+    await page.waitForTimeout(100);
+    await page.locator('#spectrogram .graph').click();
+    await page.waitForTimeout(300);
+    const big = await ink(page, 'spectrogram');
+    await page.waitForTimeout(400);
+    check('a frozen waterfall keeps its picture when expanded', big > 100 && big === (await ink(page, 'spectrogram')), `pixels=${big}`);
+  }),
+  section('nothing loaded', async (page) => {
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(200);
+    const ids = ['integrated', 'shortTerm', 'momentary', 'truePeak', 'correlation'];
+    const values = await Promise.all(ids.map((id) => text(page, id)));
+    check('everything is blank before a source is chosen', values.every((v) => v === '--'), values.join(' '));
+    await page.setInputFiles('#file', { name: 'broken.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('not audio') });
+    await page.waitForFunction(() => document.querySelector('#file-status').textContent.includes('broken.mp3'), null, { timeout: 5000 });
+    check('a broken file explains itself', (await text(page, 'file-status')).includes('ไม่ได้'));
+  }),
+];
+
+/** Real tab capture; the picker is answered by a launch flag. */
+const tab = () => section('tab', async (page) => {
+  await page.getByRole('tab', { name: 'share tab' }).click();
+  const other = await page.context().newPage();
+  await other.goto(`${url}/scripts/tone.html`);
+  await other.evaluate(() => window.startTone());
+  await page.bringToFront();
+  await page.evaluate(() => {
+    const { engine } = window.studio, a = (window.speakers = engine.ctx.createAnalyser());
+    engine.volume.connect(a);
   });
+  await page.locator('#share').click();
+  await page.waitForFunction(() => document.querySelector('#share').textContent === 'stop sharing', null, { timeout: 8000 });
+  await page.waitForTimeout(1500);
+  const p = await spectrumPeak(page);
+  check('real tab audio reaches the graphs', near(p.hz, 660, 12) && p.db > -40, JSON.stringify(p));
+  check('real tab audio is measured', near(await text(page, 'momentary'), -24.5, 1.5), await text(page, 'momentary')); // 0.06 sine on both sides
+  const speakers = await page.evaluate(() => {
+    const d = new Float32Array(2048);
+    window.speakers.getFloatTimeDomainData(d);
+    return Math.max(...d.map(Math.abs));
+  });
+  check('real tab audio is not replayed on the speakers', speakers < 1e-4, String(speakers));
+  await other.evaluate(() => window.startBeat());
+  const bpm = await settle(page, 'share-lcd-bpm', 100, 1);
+  check('shared tab tempo is 100', near(bpm, 100, 1), bpm);
+
+  await page.getByRole('tab', { name: 'audio file' }).click();
+  await open(page, wav(10, (t) => [sine(1000, 0.0708)(t), sine(1000, 0.0708)(t)]));
+  const file = await settle(page, 'integrated', -23, 0.1, 4000);
+  check('a playing file takes over from the tab cleanly', near(file, -23, 0.1), file);
+  await page.locator('#file-play').click();
+  await page.waitForTimeout(1200);
+  const back = await spectrumPeak(page);
+  check('pausing the file returns to the tab', near(back.hz, 660, 12), JSON.stringify(back));
+  await other.close();
+  await page.waitForTimeout(500);
+  check('closing the tab ends sharing', (await page.locator('#share').textContent()) === 'share a tab');
+});
+
+const fullscreen = () => section('fullscreen', async (page) => {
+  const isFull = () => page.evaluate(() => document.fullscreenElement?.classList.contains('screen') ?? false);
+  await open(page, wav(20, beat(120)));
+  await page.locator('#wave .graph').click(); // one graph expanded: full screen must still show all
+  await page.locator('#fullscreen').click();
+  await page.waitForTimeout(600);
+  const view = await page.evaluate(() => ({
+    tiles: [...document.querySelectorAll('.tile')].filter((t) => t.offsetWidth > 200 && t.offsetHeight > 80).length,
+    fills: document.querySelector('.screen').offsetWidth === innerWidth && document.querySelector('.screen').offsetHeight === innerHeight,
+  }));
+  check('full screen shows all five graphs', (await isFull()) && view.fills && view.tiles === 5, JSON.stringify(view));
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(200);
+  check('Space pauses in full screen', (await isFull()) && (await page.evaluate(() => window.studio.player.paused)));
+  await page.locator('#exit-fullscreen').click();
+  await page.waitForTimeout(400);
+  check('the exit button leaves full screen', !(await isFull()) && !(await page.locator('#exit-fullscreen').isVisible()));
+});
+
+/** Default autoplay policy: pressing play must be enough to start the audio. */
+const firstPlay = async () => {
+  strict = await kind.launch(channel);
+  await section('first play', async (page) => {
+    await open(page, wav(5, sine(440, 0.3)));
+    await page.waitForTimeout(1200);
+    const state = await page.evaluate(() => window.studio.engine.ctx.state);
+    check('the first click on play makes sound', state === 'running' && Number(await text(page, 'momentary')) < 0, `${state} ${await text(page, 'momentary')}`);
+  }, strict);
+};
+
+try {
+  if (built) {
+    await Promise.all(measuring());
+  } else {
+    await Promise.all([...measuring(), ...screens(), firstPlay()]);
+    // These two run alone: Firefox refuses full screen when another page takes focus at that
+    // moment, and a busy machine makes captured tab audio stutter.
+    await fullscreen();
+    if (!isFirefox) await tab();
+  }
+  if (shots) {
+    await section('pictures', async (page) => {
+      const noise = () => Math.random() * 2 - 1;
+      let hum = 0;
+      await open(page, wav(20, (t) => {
+        const bar = beat(120)(t), chord = [220, 277.2, 329.6, 1760].reduce((s, f, i) => s + Math.sin(2 * Math.PI * f * t + i) * 0.06, 0);
+        const sweep = 0.05 * Math.sin(2 * Math.PI * (400 * t + 350 * t * t));
+        hum = hum * 0.6 + noise() * 0.01;
+        return [bar + chord + hum + sweep, bar + chord * 0.7 + noise() * 0.02 - sweep];
+      }));
+      await page.waitForTimeout(7000);
+      await page.locator('#spectrum canvas').hover({ position: { x: 420, y: 60 } });
+      await page.screenshot({ path: `${shots}/${name}-main.png` });
+      await page.setViewportSize({ width: 1920, height: 960 });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${shots}/${name}-wide.png` });
+      await page.setViewportSize({ width: 1366, height: 650 });
+      await page.getByRole('tab', { name: 'share tab' }).click();
+      await page.locator('#loudness .graph').click();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${shots}/${name}-loudness.png` });
+    });
+  }
 } finally {
   await browser.close();
   await strict?.close();

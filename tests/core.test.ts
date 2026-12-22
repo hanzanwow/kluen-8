@@ -1,76 +1,72 @@
 import { describe, expect, it } from 'vitest';
-import { envelopeAt, envelopeDot, curveLayout } from '../src/core/envelope';
-import { noteForCode, noteToFreq, noteName } from '../src/core/notes';
-import { dueSteps } from '../src/core/scheduler';
-import { voiceToSteal } from '../src/core/voices';
-import { dbToY, freqToX, xToFreq } from '../src/core/scale';
-import { DEFAULT_STATE, parseState } from '../src/core/state';
+import { correlation, kWeighting, LoudnessMeter, truePeakTaps } from '../src/core/loudness';
+import { ANALYSER_OFFSET, dbToY, freqToX, logColumns, xToFreq } from '../src/core/scale';
 
-describe('envelope', () => {
-  const adsr = { attack: 1, decay: 1, sustain: 0.5, release: 1 };
-  it('rises linearly through the attack', () => {
-    expect(envelopeAt(adsr, -1, null)).toBe(0);
-    expect(envelopeAt(adsr, 0.5, null)).toBeCloseTo(0.5);
-    expect(envelopeAt(adsr, 1, null)).toBeCloseTo(1);
-  });
-  it('decays to the sustain level and stays', () => {
-    expect(envelopeAt(adsr, 2, null)).toBeCloseTo(0.5034, 3);
-    expect(envelopeAt(adsr, 60, null)).toBeCloseTo(0.5);
-  });
-  it('releases from the level reached, even mid-attack', () => {
-    expect(envelopeAt(adsr, 0.5, 0.5)).toBeCloseTo(0.5);
-    expect(envelopeAt(adsr, 1.5, 0.5)).toBeCloseTo(0.0034, 3);
-  });
-  it('ignores a release that has not happened yet', () => {
-    expect(envelopeAt(adsr, 0.5, 9)).toBeCloseTo(0.5);
-  });
-  it('parks the dot at the end of sustain, then runs the release', () => {
-    const { hold } = curveLayout(adsr);
-    expect(envelopeDot(adsr, 99, null).x).toBeCloseTo(2 + hold);
-    expect(envelopeDot(adsr, 99.5, 99).x).toBeCloseTo(2.5 + hold);
+describe('K-weighting', () => {
+  it('matches the filter table in ITU-R BS.1770 at 48 kHz', () => {
+    const [shelf, highpass] = kWeighting(48000);
+    [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585]
+      .forEach((v, i) => expect(shelf[i]).toBeCloseTo(v, 6));
+    [1, -2, 1, -1.99004745483398, 0.99007225036621].forEach((v, i) => expect(highpass[i]).toBeCloseTo(v, 6));
   });
 });
 
-describe('notes', () => {
-  it('maps physical keys to semitones', () => {
-    expect(noteForCode('KeyA', 4)).toBe(60);
-    expect(noteForCode('KeyW', 4)).toBe(61);
-    expect(noteForCode('KeyK', 4)).toBe(72);
-    expect(noteForCode('KeyQ', 4)).toBeNull();
+describe('LoudnessMeter', () => {
+  const play = (meter: LoudnessMeter, lufs: number, seconds: number) => {
+    const weighted = 10 ** ((lufs + 0.691) / 10);
+    for (let i = 0; i < seconds * 10; i++) meter.add(weighted, 0);
+  };
+  it('ignores quiet passages in the integrated value (EBU Tech 3341, case 3)', () => {
+    const m = new LoudnessMeter();
+    play(m, -36, 10); play(m, -23, 60); play(m, -36, 10);
+    expect(m.integrated).toBeCloseTo(-23, 1);
+    expect(m.shortTerm).toBeCloseTo(-36, 1);
   });
-  it('tunes to A440 and names notes', () => {
-    expect(noteToFreq(69)).toBeCloseTo(440);
-    expect(noteToFreq(60)).toBeCloseTo(261.626, 2);
-    expect(noteName(60)).toBe('c4');
-    expect(noteName(49)).toBe('c#3');
+  it('is not dragged down by silence', () => {
+    const m = new LoudnessMeter();
+    play(m, -20, 5); play(m, -200, 30);
+    expect(m.integrated!).toBeCloseTo(-20, 0);
+    expect(m.momentary).toBeNull();
+  });
+  it('reacts within 0.4 s for momentary and 3 s for short-term', () => {
+    const m = new LoudnessMeter();
+    play(m, -40, 5); play(m, -20, 0.4);
+    expect(m.momentary).toBeCloseTo(-20, 1);
+    expect(m.shortTerm!).toBeLessThan(-28);
+    play(m, -20, 2.6);
+    expect(m.shortTerm).toBeCloseTo(-20, 1);
+  });
+  it('keeps the highest true peak until reset', () => {
+    const m = new LoudnessMeter();
+    expect(m.truePeak).toBeNull();
+    m.add(0.1, 0.5); m.add(0.1, 0.25);
+    expect(m.truePeak).toBeCloseTo(-6.02, 2);
+    m.reset();
+    expect([m.truePeak, m.integrated, m.momentary, m.shortTerm]).toEqual([null, null, null, null]);
   });
 });
 
-describe('scheduler', () => {
-  it('emits steps inside the horizon and wraps at 16', () => {
-    const r = dueSteps({ step: 15, time: 1 }, 0.95, 1.2, 0.125);
-    expect(r.events).toEqual([{ step: 15, time: 1 }, { step: 0, time: 1.125 }]);
-    expect(r.next).toEqual({ step: 1, time: 1.25 });
-  });
-  it('skips missed steps after a stall and keeps the grid', () => {
-    const r = dueSteps({ step: 0, time: 0 }, 1.05, 1.3, 0.25);
-    expect(r.events).toEqual([{ step: 5, time: 1.25 }]);
+describe('true peak', () => {
+  it('finds the crest between samples', () => {
+    // A quarter-rate sine at 45 degrees: every sample is +-0.3536 but the wave reaches 0.5.
+    const x = Array.from({ length: 200 }, (_, i) => 0.5 * Math.sin((Math.PI / 2) * i + Math.PI / 4));
+    let peak = 0;
+    for (const taps of truePeakTaps()) {
+      for (let i = 60; i < 140; i++) peak = Math.max(peak, Math.abs(taps.reduce((s, t, k) => s + t * x[i - k], 0)));
+    }
+    expect(20 * Math.log10(peak)).toBeCloseTo(-6.02, 1);
   });
 });
 
-describe('voice stealing', () => {
-  const v = (start: number, releasedAt: number | null) => ({ start, releasedAt });
-  it('takes nothing while there is room', () => {
-    expect(voiceToSteal([v(0, null)], 1, 2)).toBeNull();
+describe('correlation', () => {
+  it('goes from +1 in phase to -1 out of phase', () => {
+    expect(correlation(0.1, 0.1, 0.1)).toBeCloseTo(1);
+    expect(correlation(0.1, 0.1, -0.1)).toBeCloseTo(-1);
+    expect(correlation(0.4, 0.1, 0.1)).toBeCloseTo(0.5);
   });
-  it('prefers a released voice, otherwise the oldest', () => {
-    const held = v(0, null), released = v(1, 1.5);
-    expect(voiceToSteal([held, released], 2, 2)).toBe(released);
-    expect(voiceToSteal([v(3, null), held], 4, 2)).toBe(held);
-  });
-  it('treats a future release as still held', () => {
-    const old = v(0, null), seq = v(1, 9);
-    expect(voiceToSteal([seq, old], 2, 2)).toBe(old);
+  it('is unknown in silence and zero when only one side plays', () => {
+    expect(correlation(0, 0, 0)).toBeNull();
+    expect(correlation(0.1, 0, 0)).toBe(0);
   });
 });
 
@@ -86,25 +82,14 @@ describe('graph scales', () => {
     expect(dbToY(-45, 100)).toBe(50);
     expect(dbToY(-Infinity, 100)).toBe(100);
   });
-});
-
-describe('saved state', () => {
-  it('falls back to defaults on missing or broken data', () => {
-    expect(parseState(null)).toEqual(DEFAULT_STATE);
-    expect(parseState('{oops')).toEqual(DEFAULT_STATE);
-    expect(parseState('null')).toEqual(DEFAULT_STATE);
+  it('keeps a lone high harmonic when many bins share a column', () => {
+    const power = new Float32Array(4096);
+    power[3000] = 1; // 3000 * 5.86 Hz = 17.6 kHz
+    const columns = logColumns(power, 5.859375, new Float32Array(100));
+    expect(Math.max(...columns)).toBeCloseTo(0);
+    expect(columns.indexOf(Math.max(...columns))).toBe(98);
   });
-  it('keeps valid values, clamps and rejects the rest', () => {
-    const s = parseState(JSON.stringify({
-      params: { cutoff: 1e9, attack: 'x', sustain: 0.25, oscA: 'triangle', oscB: 'laser' },
-      pattern: [[60, 999, 'a', 60]],
-    }));
-    expect(s.params.cutoff).toBe(18000);
-    expect(s.params.attack).toBe(DEFAULT_STATE.params.attack);
-    expect(s.params.sustain).toBe(0.25);
-    expect(s.params.oscA).toBe('triangle');
-    expect(s.params.oscB).toBe(DEFAULT_STATE.params.oscB);
-    expect(s.pattern).toHaveLength(16);
-    expect(s.pattern[0]).toEqual([60]);
+  it('compensates the analyser window so a full-scale sine reads 0 dB', () => {
+    expect(ANALYSER_OFFSET).toBeCloseTo(13.56, 2);
   });
 });

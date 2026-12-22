@@ -3,11 +3,10 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "test": "vitest run tests/core.test.ts tests/tempo.test.ts",
+    "test": "vitest run",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:exercises": "vitest run tests/exercises.test.ts",
     "test:e2e": "node scripts/e2e.mjs chromium"
   },
   "keywords": [],

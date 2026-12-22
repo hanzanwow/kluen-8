@@ -1,13 +1,18 @@
-import type { Engine } from '../audio/engine';
-import { curveLayout, envelopeAt, envelopeDot, type Adsr } from '../core/envelope';
-import { dbToY, freqToX, MIN_DB, xToFreq } from '../core/scale';
+import type { Engine, Readings } from '../audio/engine';
+import { ANALYSER_OFFSET, dbToY, freqToX, logColumns, MIN_DB, xToFreq } from '../core/scale';
 import { findTriggerOffset, stereoToXY } from '../core/scope';
 
-const C = { orange: '#ff6a2b', blue: '#4b86ff', green: '#2fc795', yellow: '#ffc42e', white: '#eef1ec', grid: '#262b2b', text: '#8b9592' };
+const C = {
+  orange: '#ff6a2b', blue: '#4b86ff', green: '#2fc795', yellow: '#ffc42e', red: '#ff4438',
+  white: '#eef1ec', grid: '#262b2b', text: '#8b9592', black: '#0b0e0e',
+};
 const FONT = '500 11px Barlow, sans-serif';
-const TRAIL = 0.3;
-const HISTORY = 6;
+const TRAIL = 0.3; // seconds of vectorscope history
 const WAVE_SECONDS = 0.02;
+const FREQ_LABELS = [[50, '50'], [100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']] as const;
+const FALL_COLUMNS = 1024;
+const FALL_ROWS = 720;
+const FALL_SECONDS = 12;
 
 interface Surface { canvas: HTMLCanvasElement; g: CanvasRenderingContext2D; w: number; h: number }
 
@@ -33,70 +38,99 @@ function line(g: CanvasRenderingContext2D, points: Iterable<readonly [number, nu
   g.stroke();
 }
 
+/** 256 colours from quiet to loud, always getting brighter. */
+const HEAT = (() => {
+  const stops = [[11, 14, 14], [24, 38, 98], [112, 42, 118], [255, 92, 26], [255, 196, 46], [255, 250, 226]];
+  return Array.from({ length: 256 }, (_, i) => {
+    const t = (i / 255) * (stops.length - 1), k = Math.min(stops.length - 2, Math.floor(t));
+    return stops[k].map((v, c) => Math.round(v + (stops[k + 1][c] - v) * (t - k)));
+  });
+})();
+
 export class Displays {
   frozen = false;
-  private wave = surface('wave');
-  private envelope = surface('envelope');
   private spectrum = surface('spectrum');
+  private fall = surface('spectrogram');
+  private wave = surface('wave');
+  private loudness = surface('loudness');
   private scope = surface('vectorscope');
+
   private left: Float32Array<ArrayBuffer>;
   private right: Float32Array<ArrayBuffer>;
   private mono: Float32Array<ArrayBuffer>;
-  private bins: Float32Array<ArrayBuffer>;
-  private peaks: Float32Array;
-  private history: { time: number; db: number }[] = [];
+  private bins = new Float32Array(0);
+  private power = new Float32Array(0); // newest FFT, both channels averaged
+  private smooth = new Float32Array(0);
+  private peaks = new Float32Array(0);
   private trail: { time: number; points: Float32Array }[] = [];
   private last = 0;
-  private dots: { x: number; level: number }[] = []; // x is 0-1 along the curve
   private peak = 0;
   private zoom = 1;
+  private levels = [0, 0]; // sample peak per channel, falling slowly
+  private readings: Readings;
+  private needle = 0;
 
-  constructor(private engine: Engine, private adsr: () => Adsr) {
+  // The waterfall lives in its own canvas, so resizing or expanding the graph never erases it.
+  private rows = new OffscreenCanvas(FALL_COLUMNS, FALL_ROWS);
+  private rowsG = this.rows.getContext('2d')!;
+  private rowImage = new ImageData(FALL_COLUMNS, 1);
+  private rowDb = new Float32Array(FALL_COLUMNS);
+  private newest = 0; // ring buffer: rows run downwards from here
+  private rowDebt = 0;
+
+  private hover: number | null = null; // 0-1 across the shared frequency axis
+  private numbers = Object.fromEntries(['integrated', 'momentary', 'shortTerm', 'truePeak', 'correlation']
+    .map((id) => [id, document.getElementById(id)!])) as Record<keyof Readings, HTMLElement>;
+
+  constructor(private engine: Engine) {
     this.left = new Float32Array(engine.left.fftSize);
     this.right = new Float32Array(engine.right.fftSize);
     this.mono = new Float32Array(engine.left.fftSize);
-    this.bins = new Float32Array(engine.spectrum.frequencyBinCount);
-    this.peaks = new Float32Array(this.bins.length).fill(MIN_DB);
+    this.readings = engine.readings;
+    this.rowsG.fillStyle = C.black;
+    this.rowsG.fillRect(0, 0, FALL_COLUMNS, FALL_ROWS);
+    for (const { canvas } of [this.spectrum, this.fall]) {
+      canvas.addEventListener('pointermove', (e) => { this.hover = Math.min(1, Math.max(0, e.offsetX / canvas.clientWidth)); });
+      canvas.addEventListener('pointerleave', () => { this.hover = null; });
+    }
   }
 
-  /** While frozen, the last capture keeps being redrawn so graphs can still be expanded or resized. */
+  /** While frozen, the last capture keeps being redrawn so graphs can still be expanded, resized and inspected. */
   draw() {
     if (!this.frozen) this.capture();
-    if (this.wave.w) this.drawWave();
-    if (this.envelope.w) this.drawEnvelope();
     if (this.spectrum.w) this.drawSpectrum();
+    if (this.fall.w) this.drawSpectrogram();
+    if (this.wave.w) this.drawWave();
+    if (this.loudness.w) this.drawLoudness();
     if (this.scope.w) this.drawScope();
+    this.showNumbers();
   }
 
   private capture() {
     const { engine, left, right, mono } = this;
     const now = performance.now() / 1000;
-    const elapsed = Math.min(0.08, now - this.last);
+    const elapsed = Math.min(0.1, now - this.last);
     this.last = now;
     engine.readStereo(left, right);
-    engine.spectrum.getFloatFrequencyData(this.bins);
     for (let i = 0; i < mono.length; i++) mono[i] = (left[i] + right[i]) / 2;
-    // Quiet sound is magnified (and labelled). The slow fall keeps each note's decay visible.
+
+    // Only samples that arrived since the last frame count towards the falling level bars.
+    const fresh = Math.min(left.length, Math.max(256, Math.ceil(elapsed * engine.ctx.sampleRate)));
+    [left, right].forEach((side, ch) => {
+      let top = 0;
+      for (let i = side.length - fresh; i < side.length; i++) top = Math.max(top, Math.abs(side[i]));
+      this.levels[ch] = Math.max(top, this.levels[ch] * 10 ** (-elapsed)); // 20 dB per second
+    });
+
+    // Quiet sound is magnified (and labelled). The slow fall keeps dynamics visible.
     let peak = 0;
     for (let i = 0; i < left.length; i++) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
     this.peak = Math.max(peak, this.peak * Math.exp(-elapsed / 3));
     this.zoom = Math.min(5, Math.max(1, 0.85 / Math.max(this.peak, 1e-4)));
 
-    const { bins, peaks } = this;
-    for (let i = 0; i < bins.length; i++) peaks[i] = Math.max(bins[i], peaks[i] - 18 * elapsed, MIN_DB);
+    this.captureSpectrum(elapsed);
+    if (engine.running) this.addRows(elapsed);
 
-    const audioNow = engine.ctx.currentTime;
-    this.dots = engine.voices.filter((v) => v.start <= audioNow).map((v) => {
-      const dot = envelopeDot(v.adsr, audioNow - v.start, v.releasedAt === null ? null : v.releasedAt - v.start);
-      return { x: dot.x / curveLayout(v.adsr).total, level: dot.level };
-    });
-
-    let sum = 0;
-    for (let i = left.length - 1024; i < left.length; i++) sum += left[i] ** 2 + right[i] ** 2;
-    this.history.push({ time: now, db: 10 * Math.log10(sum / 2048 + 1e-9) });
-    while (this.history[0].time < now - HISTORY) this.history.shift();
-
-    const fresh = Math.min(left.length, Math.max(256, Math.ceil(elapsed * engine.ctx.sampleRate)));
     const points = new Float32Array(fresh * 2);
     for (let i = 0; i < fresh; i++) {
       const at = left.length - fresh + i;
@@ -106,6 +140,125 @@ export class Displays {
     }
     this.trail.push({ time: now, points });
     while (this.trail[0].time < now - TRAIL) this.trail.shift();
+
+    this.readings = engine.readings;
+    this.needle += ((this.readings.correlation ?? 0) - this.needle) * Math.min(1, elapsed * 12);
+  }
+
+  private captureSpectrum(elapsed: number) {
+    const { spectrumLeft, spectrumRight } = this.engine;
+    const count = spectrumLeft.frequencyBinCount;
+    if (this.bins.length !== count) {
+      this.bins = new Float32Array(count);
+      this.power = new Float32Array(count);
+      this.smooth = new Float32Array(count);
+      this.peaks = new Float32Array(count);
+    }
+    // Averaging power, not samples: sound that is opposite on each side must not vanish.
+    const { bins, power, smooth, peaks } = this;
+    const scale = 10 ** (ANALYSER_OFFSET / 10) / 2;
+    power.fill(0);
+    for (const node of [spectrumLeft, spectrumRight]) {
+      node.getFloatFrequencyData(bins as Float32Array<ArrayBuffer>);
+      for (let i = 0; i < count; i++) power[i] += scale * 10 ** (bins[i] / 10);
+    }
+    const blend = 1 - Math.exp(-elapsed / 0.06);
+    const fall = 10 ** (-1.8 * elapsed); // 18 dB per second
+    for (let i = 0; i < count; i++) {
+      smooth[i] += (power[i] - smooth[i]) * blend;
+      peaks[i] = Math.max(smooth[i], peaks[i] * fall);
+    }
+  }
+
+  private get binHz() { return this.engine.ctx.sampleRate / 2 / this.power.length; }
+
+  private addRows(elapsed: number) {
+    this.rowDebt += (elapsed * FALL_ROWS) / FALL_SECONDS;
+    const count = Math.floor(this.rowDebt);
+    if (!count) return;
+    this.rowDebt -= count;
+    logColumns(this.power, this.binHz, this.rowDb);
+    const { data } = this.rowImage;
+    for (let x = 0; x < FALL_COLUMNS; x++) {
+      const heat = HEAT[Math.round(Math.min(1, Math.max(0, (this.rowDb[x] + 85) / 75)) * 255)];
+      data[x * 4] = heat[0];
+      data[x * 4 + 1] = heat[1];
+      data[x * 4 + 2] = heat[2];
+      data[x * 4 + 3] = 255;
+    }
+    for (let i = 0; i < count; i++) {
+      this.newest = (this.newest - 1 + FALL_ROWS) % FALL_ROWS;
+      this.rowsG.putImageData(this.rowImage, 0, this.newest);
+    }
+  }
+
+  private drawSpectrum() {
+    const { g, w, h } = this.spectrum;
+    const plot = h - 14;
+    g.clearRect(0, 0, w, h);
+    g.font = FONT;
+    g.textAlign = 'left';
+    for (const db of [-20, -40, -60, -80]) {
+      const y = dbToY(db, plot);
+      g.fillStyle = C.grid;
+      g.fillRect(0, y, w, 1);
+      g.fillStyle = C.text;
+      g.fillText(String(db), 2, y - 3);
+    }
+    g.textAlign = 'center';
+    for (const [f, label] of FREQ_LABELS) {
+      const x = freqToX(f, w);
+      g.fillStyle = C.grid;
+      g.fillRect(x, 0, 1, plot);
+      g.fillStyle = C.text;
+      g.fillText(label, x, h - 2);
+    }
+    const columns = new Float32Array(Math.max(2, Math.floor(w)));
+    const trace = (data: Float32Array) =>
+      Array.from(logColumns(data, this.binHz, columns), (db, x) => [x, dbToY(db, plot)] as const);
+    line(g, trace(this.peaks), 'rgba(238,241,236,.38)', 1);
+    line(g, trace(this.smooth), C.orange, 1.5);
+    g.lineTo(w, plot);
+    g.lineTo(0, plot);
+    g.fillStyle = 'rgba(255,106,43,.2)';
+    g.fill();
+    if (this.hover === null) return;
+    const db = columns[Math.min(columns.length - 1, Math.floor(this.hover * columns.length))];
+    this.drawCursor(this.spectrum, plot, ` ${Math.max(MIN_DB, db).toFixed(1)} dB`);
+  }
+
+  private drawSpectrogram() {
+    const { g, w, h } = this.fall;
+    const older = FALL_ROWS - this.newest;
+    const cut = (older / FALL_ROWS) * h;
+    g.drawImage(this.rows, 0, this.newest, FALL_COLUMNS, older, 0, 0, w, cut);
+    if (this.newest) g.drawImage(this.rows, 0, 0, FALL_COLUMNS, this.newest, 0, cut, w, h - cut);
+    g.font = FONT;
+    g.textAlign = 'right';
+    for (let s = 3; s < FALL_SECONDS; s += 3) {
+      const y = (s / FALL_SECONDS) * h;
+      g.fillStyle = 'rgba(238,241,236,.14)';
+      g.fillRect(0, y, w, 1);
+      g.fillStyle = 'rgba(238,241,236,.7)';
+      g.fillText(`${s} s`, w - 3, y - 3);
+    }
+    if (this.hover !== null) this.drawCursor(this.fall, h, '');
+  }
+
+  private drawCursor({ g, w }: Surface, height: number, extra: string) {
+    const x = this.hover! * w;
+    const f = xToFreq(this.hover!, 1);
+    const text = (f < 1000 ? `${Math.round(f)} Hz` : `${(f / 1000).toFixed(2)} kHz`) + extra;
+    g.fillStyle = C.white;
+    g.fillRect(x, 0, 1, height);
+    g.font = '600 12px Barlow, sans-serif';
+    const width = g.measureText(text).width + 12;
+    const left = x + 8 + width > w ? x - 8 - width : x + 8;
+    g.fillStyle = 'rgba(11,14,14,.86)';
+    g.fillRect(left, 4, width, 20);
+    g.fillStyle = C.white;
+    g.textAlign = 'left';
+    g.fillText(text, left + 6, 18);
   }
 
   private drawWave() {
@@ -124,91 +277,46 @@ export class Displays {
     this.drawZoom(this.wave);
   }
 
-  private drawEnvelope() {
-    const now = this.last;
-    const { g, w, h } = this.envelope;
-    const a = this.adsr();
-    const split = h * 0.62;
-    const top = 6;
-    const { hold, total } = curveLayout(a);
-    const x = (sec: number) => 4 + (sec / total) * (w - 8);
-    const y = (level: number) => split - level * (split - top);
-    g.clearRect(0, 0, w, h);
-    g.fillStyle = C.grid;
-    g.fillRect(0, split, w, 1);
-
-    const releaseAt = a.attack + a.decay + hold;
-    const stages: [number, number, string][] = [
-      [0, a.attack, C.blue], [a.attack, a.attack + a.decay, C.green],
-      [a.attack + a.decay, releaseAt, C.yellow], [releaseAt, total, C.white],
-    ];
-    for (const [from, to, color] of stages) {
-      line(g, Array.from({ length: 41 }, (_, i) => {
-        const t = from + ((to - from) * i) / 40;
-        return [x(t), y(envelopeAt(a, t, releaseAt))] as const;
-      }), color, 2);
-    }
-    for (const dot of this.dots) {
-      g.beginPath();
-      g.arc(x(dot.x * total), y(dot.level), 4, 0, 7);
-      g.fillStyle = C.orange;
-      g.fill();
-    }
-
-    const base = h - 2;
-    const levelY = (db: number) => base - Math.min(1, Math.max(0, (db + 54) / 54)) * (base - split - 8);
-    const points = this.history.map((p) => [w - ((now - p.time) / HISTORY) * w, levelY(p.db)] as const);
-    line(g, points, C.orange, 1.5);
-    g.lineTo(w, base);
-    g.lineTo(points[0][0], base);
-    g.fillStyle = 'rgba(255,106,43,.16)';
-    g.fill();
-  }
-
-  private drawSpectrum() {
-    const { g, w, h } = this.spectrum;
-    const { bins, peaks } = this;
-    const plot = h - 14;
-    const binHz = this.engine.ctx.sampleRate / this.engine.spectrum.fftSize;
+  private drawLoudness() {
+    const { g, w, h } = this.loudness;
+    const top = 6, base = h - 16, floor = -60;
+    const y = (db: number) => top + (Math.min(1, Math.max(0, db / floor)) || 0) * (base - top);
     g.clearRect(0, 0, w, h);
     g.font = FONT;
-    g.textAlign = 'center';
-    for (const [f, label] of [[50, '50'], [100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']] as const) {
-      const x = freqToX(f, w);
+    g.textAlign = 'right';
+    for (const db of [0, -10, -20, -30, -40, -50, -60]) {
       g.fillStyle = C.grid;
-      g.fillRect(x, 0, 1, plot);
+      g.fillRect(24, y(db), w - 24, 1);
       g.fillStyle = C.text;
-      g.fillText(label, x, h - 2);
+      g.fillText(String(db), 19, y(db) + 4);
     }
-    const columns = Math.max(2, Math.floor(w));
-    const trace = (data: Float32Array) => Array.from({ length: columns }, (_, x) => {
-      const from = xToFreq(x, w) / binHz, to = xToFreq(x + 1, w) / binHz;
-      let db: number;
-      if (to - from < 1) { // several pixels per bin: interpolate
-        const i = Math.floor(from);
-        const a = Math.max(MIN_DB, data[i]), b = Math.max(MIN_DB, data[i + 1]);
-        db = a + (b - a) * (from - i);
-      } else { // several bins per pixel: keep the loudest so no harmonic disappears
-        db = MIN_DB;
-        for (let i = Math.floor(from); i < Math.min(to, data.length); i++) db = Math.max(db, data[i]);
-      }
-      return [x, dbToY(db, plot)] as const;
+    const db = (v: number) => (v > 0 ? 20 * Math.log10(v) : -Infinity);
+    const bars: [string, number, string][] = [
+      ['L', db(this.levels[0]), C.green], ['R', db(this.levels[1]), C.green],
+      ['M', this.readings.momentary ?? -Infinity, C.blue], ['S', this.readings.shortTerm ?? -Infinity, C.blue],
+    ];
+    const slot = (w - 28) / bars.length;
+    g.textAlign = 'center';
+    bars.forEach(([label, value, color], i) => {
+      const x = 28 + i * slot + slot * 0.14, width = slot * 0.72;
+      g.fillStyle = '#171c1c';
+      g.fillRect(x, top, width, base - top);
+      g.fillStyle = i < 2 && value > -1 ? C.red : i < 2 && value > -9 ? C.yellow : color;
+      g.fillRect(x, y(value), width, base - y(value));
+      g.fillStyle = C.text;
+      g.fillText(label, x + width / 2, h - 3);
     });
-    line(g, trace(peaks), 'rgba(238,241,236,.38)', 1);
-    line(g, trace(bins), C.orange, 1.5);
-    g.lineTo(w, plot);
-    g.lineTo(0, plot);
-    g.fillStyle = 'rgba(255,106,43,.2)';
-    g.fill();
+    // Where streaming services such as YouTube and Spotify level their music.
+    g.fillStyle = C.white;
+    g.fillRect(28 + 2 * slot, y(-14), 2 * slot, 1.5);
   }
 
   private drawScope() {
-    const now = this.last;
-    const { g, w, h } = this.scope;
-
+    const { g, w, h: full } = this.scope;
+    const h = full - 34; // the correlation bar sits below
     const size = Math.min(w, h) * 0.5;
     const cx = w / 2, cy = h / 2;
-    g.clearRect(0, 0, w, h);
+    g.clearRect(0, 0, w, full);
     g.strokeStyle = C.grid;
     g.lineWidth = 1;
     g.beginPath();
@@ -226,13 +334,27 @@ export class Displays {
     g.lineJoin = 'round';
     const scale = size * this.zoom * Math.SQRT1_2;
     for (const part of this.trail) {
-      g.globalAlpha = 0.9 * (1 - (now - part.time) / TRAIL) ** 2 + 0.02;
+      g.globalAlpha = 0.9 * (1 - (this.last - part.time) / TRAIL) ** 2 + 0.02;
       g.beginPath();
       for (let i = 0; i < part.points.length; i += 2) g.lineTo(cx + part.points[i] * scale, cy - part.points[i + 1] * scale);
       g.stroke();
     }
     g.globalAlpha = 1;
     this.drawZoom(this.scope);
+
+    const y = full - 26, middle = w / 2, half = w / 2 - 8;
+    g.fillStyle = '#171c1c';
+    g.fillRect(middle - half, y, half * 2, 9);
+    if (this.readings.correlation !== null) {
+      const x = middle + this.needle * half;
+      g.fillStyle = this.needle < 0 ? C.red : C.green;
+      g.fillRect(Math.min(x, middle), y, Math.abs(x - middle), 9);
+      g.fillStyle = C.white;
+      g.fillRect(x - 1.5, y - 3, 3, 15);
+    }
+    g.fillStyle = C.text;
+    g.fillRect(middle, y - 2, 1, 13);
+    for (const [label, at] of [['-1', -1], ['0', 0], ['+1', 1]] as const) g.fillText(label, middle + at * (half - 4), full - 3);
   }
 
   private drawZoom({ g, w }: Surface) {
@@ -240,5 +362,15 @@ export class Displays {
     g.fillStyle = C.text;
     g.textAlign = 'right';
     g.fillText(`zoom ${this.zoom.toFixed(1)}x`, w - 2, 10);
+  }
+
+  private showNumbers() {
+    for (const key of Object.keys(this.numbers) as (keyof Readings)[]) {
+      const value = this.readings[key];
+      const signed = key === 'correlation' && value !== null && value > 0 ? '+' : '';
+      const text = value === null ? '--' : signed + value.toFixed(key === 'correlation' ? 2 : 1);
+      if (this.numbers[key].textContent !== text) this.numbers[key].textContent = text;
+    }
+    this.numbers.truePeak.classList.toggle('over', (this.readings.truePeak ?? -99) > -1);
   }
 }
