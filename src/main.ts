@@ -17,14 +17,19 @@ const displays = new Displays(engine);
 let sharing = false;
 let measured: 'file' | 'tab' | null = null;
 
-/** A playing file wins over a shared tab. Loudness starts over when the source changes. */
+function restartMeasuring() {
+  engine.resetLoudness();
+  displays.restartAverage();
+}
+
+/** A playing file wins over a shared tab. Loudness and the average spectrum start over when the source changes. */
 function chooseSource() {
   const next = !player.paused ? 'file' : sharing ? 'tab' : null;
   engine.setRunning(next !== null);
   displays.refresh();
   if (next === null) return; // paused: keep the numbers on display
   if (next !== measured) {
-    if (measured !== null) engine.resetLoudness();
+    if (measured !== null) restartMeasuring();
     measured = next;
     engine.measure(next);
   }
@@ -94,7 +99,7 @@ player.onplay = player.onpause = player.onemptied = () => {
   chooseSource();
 };
 player.onplaying = () => {
-  if (freshFile) engine.resetLoudness();
+  if (freshFile) restartMeasuring();
   freshFile = false;
   if (!live) return;
   if (freshTempo) liveTempo.restart(); else liveTempo.resume();
@@ -140,7 +145,7 @@ $('share').onclick = async () => {
   try {
     await tabShare.start();
     player.pause();
-    engine.resetLoudness();
+    restartMeasuring();
     showShare('live');
     shareTempo.restart();
   } catch (e) {
@@ -207,7 +212,7 @@ $<HTMLSelectElement>('scope-gain').onchange = (e) => {
   displays.refresh();
   select.blur();
 };
-$('reset').onclick = () => { engine.resetLoudness(); displays.refresh(); };
+$('reset').onclick = restartMeasuring;
 $<HTMLSelectElement>('fft').onchange = (e) => {
   const select = e.target as HTMLSelectElement;
   engine.setFftSize(Number(select.value));
@@ -247,4 +252,4 @@ for (const el of document.querySelectorAll<HTMLElement>('[data-tip]')) {
   for (const type of ['pointerleave', 'pointerdown', 'blur']) el.addEventListener(type, hideTip);
 }
 
-if (import.meta.env.DEV) Object.assign(window, { studio: { engine, player } }); // for scripts/e2e.mjs
+if (import.meta.env.DEV) Object.assign(window, { studio: { engine, player, displays } }); // for scripts/e2e.mjs

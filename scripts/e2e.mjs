@@ -97,6 +97,14 @@ async function section(title, run, from = browser) {
   }
 }
 
+/** The spectrum average: its level at 1 kHz in dB, or null before it has started. */
+const averageAt1k = (page) => page.evaluate(() => {
+  const { average } = window.studio.displays, { power } = average;
+  if (!average.started) return null;
+  const at = Math.round((1000 / (window.studio.engine.ctx.sampleRate / 2)) * power.length);
+  return 10 * Math.log10(Math.max(1e-12, ...power.slice(at - 2, at + 3)));
+});
+
 const measuring = () => [
   section('loudness', async (page) => {
     const level = 10 ** (-23 / 20);
@@ -276,6 +284,48 @@ const screens = () => [
     await page.setInputFiles('#file', { name: 'broken.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('not audio') });
     await page.waitForFunction(() => document.querySelector('#file-status').textContent.includes('broken.mp3'), null, { timeout: 5000 });
     check('a broken file explains itself', (await text(page, 'file-status')).includes('ไม่ได้'));
+  }),
+  section('spectrum average', async (page) => {
+    check('no average before any sound', (await averageAt1k(page)) === null);
+    await open(page, wav(20, sine(1000, 0.5)));
+    await page.waitForTimeout(3000);
+    const playing = await averageAt1k(page);
+    check('a steady -6 dB tone averages -6 dB', near(playing, -6, 1.2), String(playing));
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(300);
+    const paused = await averageAt1k(page);
+    await page.waitForTimeout(1500);
+    const later = await averageAt1k(page);
+    check('pausing holds the average', paused !== null && paused === later, `${paused} ${later}`);
+    await page.locator('#reset').click();
+    check('reset clears the average', (await averageAt1k(page)) === null);
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(1000);
+    await open(page, wav(20, sine(1000, 0.05)));
+    await page.waitForTimeout(3000);
+    const quiet = await averageAt1k(page);
+    check('a new file starts a new average', near(quiet, -26, 4), String(quiet));
+    await page.locator('#freeze').click();
+    await page.waitForTimeout(100);
+    const blue = () => page.evaluate(() => {
+      const c = document.querySelector('#spectrum canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 2] > 180 && d[i] < 130) n++;
+      return n;
+    });
+    const before = await blue();
+    await page.locator('#reset').click();
+    await page.waitForTimeout(100);
+    check('a frozen graph keeps its average through a reset', before > 50 && before === (await blue()), `pixels=${before}`);
+    await page.locator('#freeze').click();
+    await page.waitForTimeout(500);
+    await page.locator('#file-play').click();
+    await page.locator('#reset').click();
+    await page.waitForTimeout(100);
+    await page.locator('#freeze').click();
+    await page.waitForTimeout(100);
+    const cleared = await blue();
+    check('freezing does not bring back an average that was reset', cleared === 0, `pixels=${cleared}`);
   }),
 ];
 

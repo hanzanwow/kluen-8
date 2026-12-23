@@ -11,7 +11,7 @@
   <section class="screen" aria-label="Graphs">
     <div class="tile" id="spectrum">
       <div class="head">
-        <span data-tip="เสียงมีความถี่ไหนดังแค่ไหน ซ้ายทุ้ม ขวาแหลม เส้นจางคือค่าสูงสุดที่ค่อยๆ ตก ชี้เมาส์บนกราฟเพื่ออ่านค่า">spectrum</span>
+        <span data-tip="เสียงมีความถี่ไหนดังแค่ไหน ซ้ายทุ้ม ขวาแหลม เส้นส้มคือเสียงตอนนี้ เส้นจางคือค่าสูงสุดที่ค่อยๆ ตก เส้นฟ้า (avg) คือค่าเฉลี่ยราว 15 วินาทีล่าสุด ชี้เมาส์บนกราฟเพื่ออ่านค่า">spectrum</span>
         <label data-tip="ค่ามากแยกเสียงทุ้มได้ละเอียดขึ้น ค่าน้อยตอบสนองเร็วขึ้น">FFT
           <select id="fft"><option>2048</option><option>4096</option><option selected>8192</option><option>16384</option></select></label>
       </div>
@@ -28,7 +28,7 @@
     <div class="tile" id="loudness">
       <div class="head">
         <span data-tip="แท่ง L R คือยอดสัญญาณซ้ายขวา M S คือความดังที่หูรู้สึก เส้นขาวคือ -14 LUFS ซึ่ง YouTube และ Spotify ใช้ปรับเพลง">loudness</span>
-        <button id="reset" data-tip="เริ่มวัด integrated และ true peak ใหม่ ใช้เมื่อเปลี่ยนวิดีโอในแท็บที่แชร์">reset</button>
+        <button id="reset" data-tip="เริ่มวัด integrated, true peak และ avg ของ spectrum ใหม่ ใช้เมื่อเปลี่ยนวิดีโอในแท็บที่แชร์">reset</button>
       </div>
       <div class="meters">
         <button class="graph" aria-label="Expand loudness"><canvas></canvas></button>

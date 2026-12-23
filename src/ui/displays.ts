@@ -1,4 +1,5 @@
 import { SAMPLES, type Engine, type Readings } from '../audio/engine';
+import { averageLevel, RunningAverage } from '../core/average';
 import { ANALYSER_OFFSET, dbToY, freqToX, logColumns, MIN_DB, xToFreq } from '../core/scale';
 import { between, findTriggerOffset, stereoToXY } from '../core/scope';
 
@@ -74,6 +75,8 @@ export class Displays {
   private power = new Float32Array(0); // newest FFT, both channels averaged
   private smooth = new Float32Array(0);
   private peaks = new Float32Array(0);
+  private average = new RunningAverage();
+  private averageShown = false;
   private trail: { time: number; points: Float32Array }[] = []; // vectorscope dots, oldest first
   private last = 0;
   private peak = 0;
@@ -115,6 +118,12 @@ export class Displays {
     if (this.scheduled) return;
     this.scheduled = true;
     requestAnimationFrame(this.frame);
+  }
+
+  /** A frozen graph keeps the old average until it is released. */
+  restartAverage() {
+    this.average.restart();
+    this.refresh();
   }
 
   private frame = (time: number) => {
@@ -207,16 +216,17 @@ export class Displays {
       smooth[i] += (power[i] - smooth[i]) * blend;
       peaks[i] = Math.max(smooth[i], peaks[i] * fall);
     }
+    if (this.engine.running) this.average.add(power, elapsed); // a pause must not pull it down
   }
 
-  private get binHz() { return this.engine.ctx.sampleRate / 2 / this.power.length; }
+  private binHz(power: Float32Array) { return this.engine.ctx.sampleRate / 2 / power.length; }
 
   private addRows(elapsed: number) {
     this.rowDebt += (elapsed * FALL_ROWS) / FALL_SECONDS;
     const count = Math.floor(this.rowDebt);
     if (!count) return;
     this.rowDebt -= count;
-    logColumns(this.power, this.binHz, this.rowDb);
+    logColumns(this.power, this.binHz(this.power), this.rowDb);
     const { data } = this.rowImage;
     for (let x = 0; x < FALL_COLUMNS; x++) {
       const heat = HEAT[Math.round(Math.min(1, Math.max(0, (this.rowDb[x] + 85) / 75)) * 255)];
@@ -253,17 +263,34 @@ export class Displays {
       g.fillText(label, x, h - 2);
     }
     const columns = new Float32Array(Math.max(2, Math.floor(w)));
-    const trace = (data: Float32Array) =>
-      Array.from(logColumns(data, this.binHz, columns), (db, x) => [x, dbToY(db, plot)] as const);
+    const averages = new Float32Array(columns.length);
+    const trace = (data: Float32Array, out = columns) =>
+      Array.from(logColumns(data, this.binHz(data), out), (db, x) => [x, dbToY(db, plot)] as const);
     line(g, trace(this.peaks), 'rgba(238,241,236,.38)', 1);
-    line(g, trace(this.smooth), C.orange, 1.5);
+    const live = trace(this.smooth);
+    g.beginPath();
+    for (const [x, y] of live) g.lineTo(x, y);
     g.lineTo(w, plot);
     g.lineTo(0, plot);
     g.fillStyle = 'rgba(255,106,43,.2)';
     g.fill();
+    const { power } = this.average;
+    if (!this.frozen) this.averageShown = this.average.started; // a frozen picture stays as it was
+    if (this.averageShown) { // behind the live line, which a steady sound would otherwise hide
+      line(g, trace(power, averages), C.blue, 1.75);
+      const level = averageLevel(power, this.binHz(power)), y = dbToY(level, plot);
+      g.fillStyle = 'rgba(75,134,255,.55)';
+      g.fillRect(0, y, w, 1);
+      g.font = FONT;
+      g.textAlign = 'right';
+      g.fillStyle = '#9dbcff';
+      g.fillText(`avg ${level.toFixed(1)} dB`, w - 3, y < 14 ? y + 12 : y - 4);
+    }
+    line(g, live, C.orange, 1.5);
     if (this.hover === null) return;
-    const db = columns[Math.min(columns.length - 1, Math.floor(this.hover * columns.length))];
-    this.drawCursor(this.spectrum, plot, ` ${Math.max(MIN_DB, db).toFixed(1)} dB`);
+    const at = Math.min(columns.length - 1, Math.floor(this.hover * columns.length));
+    const read = (values: Float32Array) => Math.max(MIN_DB, values[at]).toFixed(1);
+    this.drawCursor(this.spectrum, plot, ` ${read(columns)} dB` + (this.averageShown ? `, avg ${read(averages)}` : ''));
   }
 
   private drawSpectrogram() {
