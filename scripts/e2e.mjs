@@ -264,6 +264,46 @@ const screens = () => [
     const large = await width();
     check('gain 4x draws the shape four times as large, even while frozen', near(large / small, 4, 0.5), `${small} -> ${large}`);
   }),
+  section('color', async (page) => {
+    // Bass alike on both sides, middle on the left only, treble opposite: three strands in three directions.
+    await open(page, wav(10, (t) => {
+      const low = sine(60, 0.35)(t), mid = sine(1000, 0.3)(t), high = sine(12000, 0.3)(t);
+      return [low + mid + high, low - high];
+    }));
+    await page.waitForTimeout(1200);
+    await page.locator('#freeze').click();
+    await page.waitForTimeout(300);
+    /** How far each colour reaches from the centre, in screen pixels. */
+    const reach = () => page.evaluate(() => {
+      const c = document.querySelector('#vectorscope canvas'), h = c.height - 34 * devicePixelRatio;
+      const { data } = c.getContext('2d').getImageData(0, 0, c.width, h);
+      const found = { red: [0, 0, 0, 0], green: [0, 0, 0, 0], blue: [0, 0, 0, 0] }; // left, right, up, down
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b, a] = data.subarray(i, i + 4), top = Math.max(r, g, b);
+        if (a < 100 || top < 150 || r + g + b - top > top) continue; // faint or mixed
+        const x = Math.round((i / 4) % c.width - c.width / 2), y = Math.round(h / 2 - Math.floor(i / 4 / c.width));
+        const f = found[r === top ? 'red' : g === top ? 'green' : 'blue'];
+        [-x, x, y, -y].forEach((v, k) => { f[k] = Math.max(f[k], v); });
+      }
+      return found;
+    });
+    await page.locator('#scope-color').click();
+    await page.waitForTimeout(300);
+    const { red, green, blue } = await reach(), seen = JSON.stringify({ red, green, blue });
+    const pressed = await page.locator('.switch [aria-pressed=true]').allTextContents();
+    check('color can be chosen while frozen', pressed.join() === 'color', pressed.join());
+    check('mono bass is a red vertical line', red[2] > 15 && red[3] > 15 && Math.max(red[0], red[1]) <= 3, seen);
+    check('a left-only middle is a green slanted line', green[0] > 7 && near(green[0], green[2], 3) && near(green[1], green[3], 3), seen);
+    check('opposite treble is a blue horizontal line', blue[0] > 12 && blue[1] > 12 && Math.max(blue[2], blue[3]) <= 3, seen);
+    await page.locator('#scope-gain').selectOption('2');
+    await page.waitForTimeout(300);
+    const large = await reach();
+    check('gain magnifies the colours', near(large.blue[0] / blue[0], 2, 0.2), `${blue[0]} -> ${large.blue[0]}`);
+    await page.locator('#scope-dot').click();
+    await page.waitForTimeout(300);
+    const dots = await reach();
+    check('dot goes back to one colour', dots.red[2] === 0 && dots.blue[0] === 0 && dots.green[2] > 15, JSON.stringify(dots));
+  }),
   section('waterfall', async (page) => {
     check('the waterfall starts empty', (await ink(page, 'spectrogram')) === 0);
     await open(page, wav(20, (t) => 0.5 * Math.sin(2 * Math.PI * (300 * t + 150 * t * t))));
@@ -417,6 +457,10 @@ const workload = () => section('workload', async (page) => {
     await page.waitForTimeout(500);
     const busy = await count();
     check('playing needs few canvas calls per picture', busy.perSecond >= 25 && busy.calls / busy.pictures < 200, `${busy.perSecond} pictures per second, ${Math.round(busy.calls / busy.pictures)} calls each`);
+    await page.locator('#scope-color').click();
+    const colors = await count();
+    check('three colours need no more canvas calls', colors.perSecond >= 25 && colors.calls / colors.pictures < 200, `${colors.perSecond} pictures per second, ${Math.round(colors.calls / colors.pictures)} calls each`);
+    await page.locator('#scope-dot').click();
     check('pictures are capped at 144 per second', busy.perSecond <= 150, `${busy.perSecond} per second`);
     await page.locator('#freeze').click();
     await page.waitForTimeout(300);

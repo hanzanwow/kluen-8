@@ -199,11 +199,11 @@ function expand(tile: HTMLElement | null) {
 for (const tile of tiles) {
   tile.querySelector<HTMLButtonElement>('.graph')!.onclick = () => expand(tile.classList.contains('big') ? null : tile);
 }
-for (const style of ['dot', 'line'] as const) {
+for (const style of ['dot', 'line', 'color'] as const) {
   $(`scope-${style}`).onclick = () => {
     displays.scopeStyle = style;
     displays.refresh();
-    for (const s of ['dot', 'line']) $(`scope-${s}`).setAttribute('aria-pressed', String(s === style));
+    for (const s of ['dot', 'line', 'color']) $(`scope-${s}`).setAttribute('aria-pressed', String(s === style));
   };
 }
 $<HTMLSelectElement>('scope-gain').onchange = (e) => {

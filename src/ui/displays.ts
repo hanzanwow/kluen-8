@@ -1,5 +1,6 @@
 import { SAMPLES, type Engine, type Readings } from '../audio/engine';
 import { averageLevel, RunningAverage } from '../core/average';
+import { BandSplitter, LEAD } from '../core/bands';
 import { ANALYSER_OFFSET, dbToY, freqToX, logColumns, MIN_DB, xToFreq } from '../core/scale';
 import { afterglow, between, findTriggerOffset, stereoToXY } from '../core/scope';
 
@@ -14,6 +15,7 @@ const DOT_SECONDS = 0.1; // dots collect this much sound; more buries the strand
 const GLOW_SECONDS = 4; // grey trace behind the dots; must be shorter than SETTLE, or it stays when drawing stops
 const GLOW_ALPHA = 0.4;
 const DOT_STEPS = 8; // dots per sample, along a smooth curve: slow sound draws strands, jumps stay dotted
+const BAND_STEPS = [2, 6, 4]; // the same for low, middle and high: bass is slow, and treble jumps too far to join up
 const LINE_SECONDS = 0.02; // the line is only the newest sound: one cycle of a 50 Hz bass
 const DOTS_SIDE = 960; // most cells per side of the dot picture; the work grows with its square
 const WAVE_SECONDS = 0.02;
@@ -22,6 +24,7 @@ const FALL_COLUMNS = 1536; // more would drop thin tones when small graphs shrin
 const FALL_ROWS = 720;
 const FALL_SECONDS = 12;
 
+type Mark = (cells: Float32Array, points: Float32Array, keep: 0 | 1, value: number) => void;
 interface Surface { canvas: HTMLCanvasElement; g: CanvasRenderingContext2D; w: number; h: number }
 
 function surface(id: string, onResize: () => void): Surface {
@@ -47,6 +50,23 @@ function line(g: CanvasRenderingContext2D, points: Iterable<readonly [number, nu
   g.stroke();
 }
 
+/** Vectorscope points along a smooth curve. Each sample completes the curve between the two before it, so pieces join without a gap. */
+function curve(left: Float32Array, right: Float32Array, from: number, steps: number) {
+  const points = new Float32Array((left.length - from) * steps * 2);
+  for (let i = from, at = 0; i < left.length; i++) {
+    for (let step = 0; step < steps; step++) {
+      const t = step / steps;
+      const p = stereoToXY(
+        between(left[i - 3], left[i - 2], left[i - 1], left[i], t),
+        between(right[i - 3], right[i - 2], right[i - 1], right[i], t),
+      );
+      points[at++] = p.x;
+      points[at++] = p.y;
+    }
+  }
+  return points;
+}
+
 /** 256 colours from quiet to loud, always getting brighter. */
 const HEAT = (() => {
   const stops = [[11, 14, 14], [24, 38, 98], [112, 42, 118], [255, 92, 26], [255, 196, 46], [255, 250, 226]];
@@ -58,7 +78,7 @@ const HEAT = (() => {
 
 export class Displays {
   frozen = false;
-  scopeStyle: 'dot' | 'line' = 'dot';
+  scopeStyle: 'dot' | 'line' | 'color' = 'dot';
   scopeGain = 1;
   private refreshSoon = () => this.refresh();
   private spectrum = surface('spectrum', this.refreshSoon);
@@ -80,6 +100,8 @@ export class Displays {
   private average = new RunningAverage();
   private averageShown = false;
   private trail: { time: number; points: Float32Array }[] = []; // vectorscope dots, oldest first, long enough to redraw the grey trace
+  private bands: { time: number; lefts: Float32Array[]; rights: Float32Array[]; points?: Float32Array[] }[] = []; // the same sound as low, middle, high
+  private splitters: BandSplitter[];
   private last = 0;
   private peak = 0;
   private zoom = 1;
@@ -98,8 +120,9 @@ export class Displays {
   private dots = new OffscreenCanvas(1, 1);
   private dotsG = this.dots.getContext('2d', { willReadFrequently: true })!; // filled by the CPU
   private dotImage = new ImageData(1, 1);
-  private density = new Float32Array(1); // dots on each cell, older ones counting less
+  private density = [new Float32Array(1)]; // dots on each cell, older ones counting less; one layer per band, dot uses the first
   private shades = new Uint32Array(1024); // colour for each density, in steps of 1/32
+  private glow = Float32Array.from({ length: 1024 }, (_, step) => 1 - Math.exp(-step / 32)); // brightness for each density in a band
   private seen = new Float32Array(1); // when the sound last passed each cell, for the grey trace
   private seenScale = 0; // the scale `seen` was filled at; 0 = fill it again
   private greys = Uint32Array.from({ length: 256 }, (_, i) =>
@@ -111,6 +134,7 @@ export class Displays {
 
   constructor(private engine: Engine) {
     this.readings = engine.readings;
+    this.splitters = [0, 1].map(() => new BandSplitter(engine.ctx.sampleRate));
     this.rowsG.fillStyle = C.black;
     this.rowsG.fillRect(0, 0, FALL_COLUMNS, FALL_ROWS);
     for (const { canvas } of [this.spectrum, this.fall]) {
@@ -179,22 +203,13 @@ export class Displays {
     this.captureSpectrum(elapsed);
     if (engine.running) this.addRows(elapsed);
 
-    // Each new sample completes the curve between the two before it, so pieces join without a gap.
-    const from = Math.max(3, left.length - fresh);
-    const points = new Float32Array((left.length - from) * DOT_STEPS * 2);
-    for (let i = from, at = 0; i < left.length; i++) {
-      for (let step = 0; step < DOT_STEPS; step++) {
-        const t = step / DOT_STEPS;
-        const p = stereoToXY(
-          between(left[i - 3], left[i - 2], left[i - 1], left[i], t),
-          between(right[i - 3], right[i - 2], right[i - 1], right[i], t),
-        );
-        points[at++] = p.x;
-        points[at++] = p.y;
-      }
-    }
-    this.trail.push({ time: now, points });
+    this.trail.push({ time: now, points: curve(left, right, Math.max(LEAD, left.length - fresh), DOT_STEPS) });
     while (this.trail[0].time < now - GLOW_SECONDS) this.trail.shift();
+
+    // Split even when not on show: the filters need the sound before, and a frozen picture can still change to colour.
+    const [lefts, rights] = [left, right].map((side, ch) => this.splitters[ch].split(side.subarray(side.length - fresh)));
+    this.bands.push({ time: now, lefts, rights });
+    while (this.bands[0].time < now - DOT_SECONDS) this.bands.shift();
 
     this.needle += ((this.readings.correlation ?? 0) - this.needle) * Math.min(1, elapsed * 12);
   }
@@ -408,7 +423,7 @@ export class Displays {
     g.lineWidth = 1.25;
     g.lineJoin = 'round';
     const scale = size * this.scopeGain * Math.SQRT1_2; // set by hand: following the level made the shape bounce with the beat
-    if (this.scopeStyle === 'dot') this.drawDots(cx, cy, size, scale);
+    if (this.scopeStyle !== 'line') this.drawDots(cx, cy, size, scale);
     else {
       this.seenScale = 0; // the trace misses what plays from here on
       g.save();
@@ -441,9 +456,8 @@ export class Displays {
   }
 
   /**
-   * Adds up about 38,000 dots in memory and draws the result once: green where the sound
-   * passes, a lighter mint where it stays, and a fading grey where it has been. Each cell only
-   * remembers when it was last green: redrawing four seconds of dots takes 40 times the work. Drawing them one by one kept a whole CPU core busy.
+   * Adds up tens of thousands of dots in memory and draws the result once. Drawing them one by
+   * one kept a whole CPU core busy.
    */
   private drawDots(cx: number, cy: number, size: number, scale: number) {
     const side = Math.min(DOTS_SIDE, Math.round(size * 2 * devicePixelRatio));
@@ -453,7 +467,7 @@ export class Displays {
     if (this.dots.width !== side) {
       this.dots.width = this.dots.height = side;
       this.dotImage = new ImageData(side, side);
-      this.density = new Float32Array(side * side);
+      this.density = [0, 1, 2].map(() => new Float32Array(side * side));
       this.seen = new Float32Array(side * side);
       this.seenScale = 0;
       // Small graphs pile more dots on each cell, so they need more to turn light.
@@ -468,7 +482,6 @@ export class Displays {
         return ((Math.round(255 * alpha) << 24) | (over(mix(149, 225), 0x92) << 16) | (over(mix(199, 255), 0x95) << 8) | over(mix(47, 190), 0x8b)) >>> 0; // ABGR
       });
     }
-    const { density, shades, seen, greys, dotImage, trail, last } = this;
     /** On every cell the dots cover: cell * keep + value. No callback here, it runs for every dot. */
     const mark = (cells: Float32Array, points: Float32Array, keep: 0 | 1, value: number) => {
       const factor = scale * zoom, middle = side / 2 - width / 2 + 0.5;
@@ -481,17 +494,36 @@ export class Displays {
         }
       }
     };
-    if (this.seenScale !== scale) { // another size or gain, or back from the line
+    const pixels = new Uint32Array(this.dotImage.data.buffer);
+    if (this.scopeStyle === 'color') this.paintBands(pixels, mark);
+    else this.paintDots(pixels, mark, scale);
+    this.dotsG.putImageData(this.dotImage, 0, 0);
+    // Start on a whole screen pixel, or the browser smears every dot over its neighbours.
+    const snap = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+    this.scope.g.drawImage(this.dots, snap(cx - size), snap(cy - size), snap(size * 2), snap(size * 2));
+  }
+
+  /** How much dots count, fading with age. A curve with more dots per sample must not be brighter. */
+  private weight(time: number, steps: number) {
+    return (6 / steps) * (1 - (this.last - time) / DOT_SECONDS) ** 2;
+  }
+
+  /**
+   * Green where the sound passes, a lighter mint where it stays, and a fading grey where it has
+   * been. Each cell only remembers when it was last green: redrawing four seconds of dots takes
+   * 40 times the work.
+   */
+  private paintDots(pixels: Uint32Array, mark: Mark, scale: number) {
+    const { density: [density], shades, seen, greys, trail, last } = this;
+    if (this.seenScale !== scale) { // another size or gain, or back from another style
       this.seenScale = scale;
       seen.fill(-1e9); // never
       for (const { time, points } of trail) mark(seen, points, 0, time + DOT_SECONDS);
     }
     density.fill(0);
     for (let i = trail.length - 1; i >= 0 && trail[i].time >= last - DOT_SECONDS; i--) {
-      const weight = (6 / DOT_STEPS) * (1 - (last - trail[i].time) / DOT_SECONDS) ** 2; // fades with age
-      mark(density, trail[i].points, 1, weight);
+      mark(density, trail[i].points, 1, this.weight(trail[i].time, DOT_STEPS));
     }
-    const pixels = new Uint32Array(dotImage.data.buffer);
     const gone = last - GLOW_SECONDS, perAge = 255 / GLOW_SECONDS;
     for (let i = 0; i < density.length; i++) {
       const n = density[i];
@@ -503,10 +535,29 @@ export class Displays {
         pixels[i] = time > gone ? greys[((last - time) * perAge) | 0] : 0;
       }
     }
-    this.dotsG.putImageData(dotImage, 0, 0);
-    // Start on a whole screen pixel, or the browser smears every dot over its neighbours.
-    const snap = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
-    this.scope.g.drawImage(this.dots, snap(cx - size), snap(cy - size), snap(size * 2), snap(size * 2));
+  }
+
+  /** Low is red, middle green and high blue. Where they cross the light adds up: red and green make yellow, all three white. */
+  private paintBands(pixels: Uint32Array, mark: Mark) {
+    this.seenScale = 0; // the grey trace misses what plays from here on
+    const { density, glow, bands } = this;
+    for (const layer of density) layer.fill(0);
+    for (const part of bands) {
+      part.points ??= BAND_STEPS.map((steps, band) => curve(part.lefts[band], part.rights[band], LEAD, steps));
+      part.points.forEach((points, band) => mark(density[band], points, 1, this.weight(part.time, BAND_STEPS[band])));
+    }
+    const [low, mid, high] = density;
+    for (let i = 0; i < pixels.length; i++) {
+      if (low[i] + mid[i] + high[i] === 0) { pixels[i] = 0; continue; }
+      const l = glow[Math.min(1023, (low[i] * 32 + 0.5) | 0)];
+      const m = glow[Math.min(1023, (mid[i] * 32 + 0.5) | 0)];
+      const h = glow[Math.min(1023, (high[i] * 32 + 0.5) | 0)];
+      const alpha = Math.max(l, m, h, 1 / 255);
+      const red = Math.min(255, (255 * l + 40 * m + 60 * h) / alpha);
+      const green = Math.min(255, (60 * l + 215 * m + 120 * h) / alpha);
+      const blue = Math.min(255, (45 * l + 80 * m + 255 * h) / alpha);
+      pixels[i] = ((255 * alpha) << 24) | (blue << 16) | (green << 8) | red; // ABGR
+    }
   }
 
   private showNumbers() {
