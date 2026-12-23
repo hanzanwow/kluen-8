@@ -18,3 +18,8 @@ export function between(a: number, b: number, c: number, d: number, t: number): 
 export function stereoToXY(left: number, right: number): { x: number; y: number } {
   return { x: (right - left) * Math.SQRT1_2, y: (left + right) * Math.SQRT1_2 };
 }
+
+/** How strong a trace still is, 1 to 0, when the sound left it `age` seconds ago. */
+export function afterglow(age: number, seconds: number): number {
+  return Math.max(0, 1 - age / seconds);
+}

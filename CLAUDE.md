@@ -44,7 +44,7 @@ There is no linter. The browser checks start their own server, so a running `npm
 ## Browser checks
 
 - Test sounds are generated in the script with known correct readings. Checks reach the app through `window.studio`, which exists only in dev builds.
-- Most sections run in parallel. `fullscreen`, `workload` and `tab` run alone because they are unreliable on a busy machine; keep new timing checks there.
+- Most sections run in parallel. `fullscreen`, `afterglow`, `workload` and `tab` run alone because they are unreliable on a busy machine; keep new timing checks there.
 - Headless browsers refresh at 60 Hz, so they cannot show the 144 limit being reached. That needs a visible window on a fast screen.
 - Tab capture is checked in Chrome and Chromium only.
 - Test sounds must never reach the speakers: every browser launch uses `silent` (`scripts/e2e.mjs`).

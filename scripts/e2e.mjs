@@ -338,6 +338,56 @@ const screens = () => [
   }),
 ];
 
+/** The grey trace fades by the clock, so this runs alone too. */
+const afterglow = () => section('afterglow', async (page) => {
+  // Left only for two seconds, then right only: the left strand must turn grey and fade.
+  await open(page, wav(12, (t) => (t < 2 ? [sine(1000, 0.5)(t), 0] : [0, sine(1000, 0.5)(t)])));
+  /** The strongest grey and the number of green pixels on one side, between two distances from the centre (1 = the frame). */
+  const strand = (side, from, to) => page.evaluate(([side, from, to]) => {
+    const c = document.querySelector('#vectorscope canvas'), h = c.height - 34 * devicePixelRatio;
+    const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height), size = Math.min(c.width, h) / 2;
+    let grey = 0, green = 0;
+    for (let d = Math.ceil(from * size); d < to * size; d++) {
+      for (let near = -2; near <= 2; near++) {
+        const i = (Math.round(h / 2 - d) * c.width + Math.round(c.width / 2 + side * d) + near) * 4;
+        if (data[i + 1] > 170 && data[i + 3] > 100) green++;
+        else if (Math.abs(data[i] - data[i + 1]) < 30) grey = Math.max(grey, data[i + 3]);
+      }
+    }
+    return { grey, green };
+  }, [side, from, to]);
+  const at = (seconds) => page.waitForFunction((s) => window.studio.player.currentTime >= s, seconds);
+  await at(1);
+  check('sound is green while it plays', (await strand(-1, 0.1, 0.2)).green > 5);
+  await at(2.5);
+  const early = await strand(-1, 0.1, 0.2);
+  check('it leaves a grey trace', early.green === 0 && early.grey > 60 && early.grey < 110, JSON.stringify(early));
+  // Clicked from inside the page: on a busy machine a click from here lands too late.
+  await page.waitForFunction(() => window.studio.player.currentTime >= 3.5 && (document.querySelector('#freeze').click(), true));
+  await page.waitForTimeout(300);
+  const late = await strand(-1, 0.1, 0.2);
+  check('the trace fades', late.grey > 20 && late.grey < early.grey - 20, `${early.grey} -> ${late.grey}`);
+  await page.waitForTimeout(700);
+  await page.locator('#scope-gain').selectOption('2');
+  await page.waitForTimeout(300);
+  const large = await strand(-1, 0.3, 0.4);
+  check('a frozen trace stops fading and follows the gain', near(large.grey, late.grey, 3), `${late.grey} -> ${large.grey}`);
+  await page.locator('#scope-line').click();
+  await page.waitForTimeout(300);
+  check('line has no trace', (await strand(-1, 0.3, 0.4)).grey === 0);
+  await page.locator('#scope-dot').click();
+  await page.waitForTimeout(300);
+  check('and dot brings it back', near((await strand(-1, 0.3, 0.4)).grey, late.grey, 3));
+  await page.locator('#freeze').click();
+  await at(6.5);
+  await page.waitForTimeout(500);
+  check('after four seconds it is gone', (await strand(-1, 0.3, 0.4)).grey === 0);
+  await page.locator('#file-play').click();
+  await page.waitForTimeout(6200);
+  const rest = await strand(1, 0.3, 0.4);
+  check('nothing grey is left behind once drawing stops', rest.grey === 0 && rest.green === 0, JSON.stringify(rest));
+});
+
 /** How much is drawn. Runs alone, because rates mean little on a busy machine. */
 const workload = () => section('workload', async (page) => {
     // Counts canvas calls: drawing thousands of dots one by one, or redrawing a still picture, overheats laptops.
@@ -464,6 +514,7 @@ try {
     // These run alone: Firefox refuses full screen when another page takes focus at that
     // moment, and a busy machine makes captured tab audio stutter.
     await fullscreen();
+    await afterglow();
     await workload();
     if (!isFirefox) await tab();
   }

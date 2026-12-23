@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { between, findTriggerOffset, stereoToXY } from '../src/core/scope';
+import { afterglow, between, findTriggerOffset, stereoToXY } from '../src/core/scope';
 
 describe('findTriggerOffset', () => {
   it('finds where the wave crosses zero going up', () => {
@@ -40,5 +40,21 @@ describe('stereoToXY', () => {
   });
   it('draws out-of-phase sound as a horizontal line', () => {
     expect(stereoToXY(1, -1).y).toBeCloseTo(0);
+  });
+});
+
+describe('afterglow', () => {
+  it('starts at full strength and is gone at the end', () => {
+    expect(afterglow(0, 4)).toBe(1);
+    expect(afterglow(4, 4)).toBe(0);
+  });
+  it('only ever gets weaker', () => {
+    const strengths = [0, 0.5, 1, 2, 3, 3.9].map((age) => afterglow(age, 4));
+    expect(strengths).toEqual([...strengths].sort((a, b) => b - a));
+    expect(new Set(strengths).size).toBe(6);
+  });
+  it('stays gone, also where no sound ever was', () => {
+    expect(afterglow(9, 4)).toBe(0);
+    expect(afterglow(Infinity, 4)).toBe(0);
   });
 });
