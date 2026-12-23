@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findTriggerOffset, stereoToXY } from '../src/core/scope';
+import { between, findTriggerOffset, stereoToXY } from '../src/core/scope';
 
 describe('findTriggerOffset', () => {
   it('finds where the wave crosses zero going up', () => {
@@ -11,6 +11,17 @@ describe('findTriggerOffset', () => {
   it('returns 0 when there is no crossing in the search range', () => {
     expect(findTriggerOffset(new Float32Array(6), 6)).toBe(0);
     expect(findTriggerOffset(Float32Array.of(0.5, 0.4, -0.3, 0.8), 3)).toBe(0);
+  });
+});
+
+describe('between', () => {
+  it('starts and ends on the samples themselves', () => {
+    expect(between(9, 0.2, 0.7, -9, 0)).toBeCloseTo(0.2);
+    expect(between(9, 0.2, 0.7, -9, 1)).toBeCloseTo(0.7);
+  });
+  it('follows a sine between its samples', () => {
+    const at = (i: number) => Math.sin(i * 0.4);
+    expect(between(at(2), at(3), at(4), at(5), 0.5)).toBeCloseTo(at(3.5), 2);
   });
 });
 

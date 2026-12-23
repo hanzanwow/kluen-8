@@ -16,10 +16,12 @@ const url = `http://localhost:${server.httpServer.address().port}`;
 const isFirefox = name === 'firefox';
 const kind = isFirefox ? playwright.firefox : playwright.chromium;
 const channel = isFirefox ? {} : { channel: name };
+// Test sounds must never reach the speakers. Chrome opens no output at all; Firefox plays at volume 0.
+const silent = isFirefox ? { 'media.volume_scale': '0.0' } : ['--disable-audio-output'];
 const browser = await kind.launch(isFirefox
-  ? { firefoxUserPrefs: { 'media.autoplay.default': 0 } }
+  ? { firefoxUserPrefs: { ...silent, 'media.autoplay.default': 0 } }
   : { ...channel, ignoreDefaultArgs: ['--mute-audio'], args: // muting would also silence tab capture
-      ['--autoplay-policy=no-user-gesture-required', '--auto-select-tab-capture-source-by-title=TONE-SOURCE'] });
+      [...silent, '--autoplay-policy=no-user-gesture-required', '--auto-select-tab-capture-source-by-title=TONE-SOURCE'] });
 let strict;
 
 let failed = 0;
@@ -206,9 +208,9 @@ const screens = () => [
     check('a mono file reaches both sides equally', mono.diff === 0 && mono.top > 0.4, JSON.stringify(mono));
   }),
   section('dot or line', async (page) => {
-    // Six samples per cycle, a quarter turn apart: six dots, or a hexagon when joined up.
+    // The left side jumps up and down: a row of separate dots, or a solid stroke when joined up.
     const rate = await page.evaluate(() => new AudioContext().sampleRate);
-    await open(page, wav(10, (_, i) => [0.5 * Math.sin((Math.PI / 3) * i), 0.5 * Math.cos((Math.PI / 3) * i)], rate));
+    await open(page, wav(10, (_, i) => [i % 6 < 3 ? 0.8 : -0.8, 0], rate));
     await page.waitForTimeout(1200);
     await page.locator('#freeze').click();
     const green = () => page.evaluate(() => {
@@ -220,7 +222,7 @@ const screens = () => [
     });
     const pressed = (id) => page.locator(`#${id}`).getAttribute('aria-pressed');
     const dots = await green();
-    check('the vectorscope starts with dots', (await pressed('scope-dot')) === 'true' && dots > 5 && dots < 80, `pixels=${dots}`);
+    check('the vectorscope starts with dots', (await pressed('scope-dot')) === 'true' && dots > 5 && dots < 60, `pixels=${dots}`);
     await page.locator('#scope-line').click();
     await page.waitForTimeout(200);
     const lines = await green();
@@ -228,6 +230,22 @@ const screens = () => [
     await page.locator('#scope-dot').click();
     await page.waitForTimeout(200);
     check('dot switches back', (await green()) === dots);
+    const width = () => page.evaluate(() => {
+      const c = document.querySelector('#vectorscope canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height - 40 * devicePixelRatio).data;
+      const xs = [];
+      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 170 && d[i + 3] > 100) xs.push((i / 4) % c.width);
+      return Math.max(...xs) - Math.min(...xs);
+    });
+    await page.locator('#freeze').click();
+    await open(page, wav(10, (t) => [0.2 * Math.sin(2 * Math.PI * 200 * t), 0], rate));
+    await page.waitForTimeout(1200);
+    await page.locator('#freeze').click();
+    const small = await width();
+    await page.locator('#scope-gain').selectOption('4');
+    await page.waitForTimeout(200);
+    const large = await width();
+    check('gain 4x draws the shape four times as large, even while frozen', near(large / small, 4, 0.5), `${small} -> ${large}`);
   }),
   section('waterfall', async (page) => {
     check('the waterfall starts empty', (await ink(page, 'spectrogram')) === 0);
@@ -370,7 +388,7 @@ const fullscreen = () => section('fullscreen', async (page) => {
 
 /** Default autoplay policy: pressing play must be enough to start the audio. */
 const firstPlay = async () => {
-  strict = await kind.launch(channel);
+  strict = await kind.launch(isFirefox ? { firefoxUserPrefs: silent } : { ...channel, args: silent });
   await section('first play', async (page) => {
     await open(page, wav(5, sine(440, 0.3)));
     await page.waitForTimeout(1200);

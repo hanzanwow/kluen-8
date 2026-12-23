@@ -45,6 +45,7 @@ output { font-variant-numeric: tabular-nums; }
 .switch button:hover { background: #2c3434; }
 .switch button[aria-pressed=true] { background: #d9ddd7; color: var(--ink); }
 .head select:hover, #reset:hover { background: #2c3434; }
+@media (max-width: 500px) { #vectorscope .head label { position: absolute; top: 28px; right: 10px; z-index: 1; } } /* no room in the row */
 .graph { flex: 1; min-width: 0; min-height: 0; padding: 0 10px 5px; border: 0; background: none; cursor: zoom-in; }
 .big .graph { cursor: zoom-out; }
 #spectrum .graph, #spectrogram .graph { cursor: crosshair; }

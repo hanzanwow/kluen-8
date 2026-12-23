@@ -9,6 +9,11 @@ export function findTriggerOffset(samples: Float32Array, searchLength: number): 
   return 0;
 }
 
+/** A smooth curve (Catmull-Rom) from b to c, at t = 0-1. a and d are the samples before and after. */
+export function between(a: number, b: number, c: number, d: number, t: number): number {
+  return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+}
+
 /** Turns a left/right pair into a vectorscope point (y up), rotated 45 degrees so mono is a vertical line. */
 export function stereoToXY(left: number, right: number): { x: number; y: number } {
   return { x: (right - left) * Math.SQRT1_2, y: (left + right) * Math.SQRT1_2 };

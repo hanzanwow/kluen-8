@@ -13,7 +13,7 @@ Shows what a song really looks like: how loud, which frequencies, how wide. Good
 - **Loudness**: integrated, short-term (3 s) and momentary (0.4 s) LUFS per ITU-R BS.1770 / EBU Tech 3341; highest true peak (4x interpolated, red above -1 dBTP); L/R peak bars; a line at -14 LUFS. Restarts on a new file, a new share, replay from the end, or the reset button. Pausing keeps it.
 - **Spectrum**: log frequency 20 Hz-20 kHz, 0 dB = full-scale sine, both channels averaged as power, falling peak hold, selectable FFT size, pointer readout.
 - **Spectrogram**: last 12 s, 1536 columns wide, newest at the top, same frequency axis and cursor as the spectrum. Stops while paused.
-- **Vectorscope** with **phase correlation** (-1 to +1) below it. Dots (default) fade over 0.3 s and turn from green to white where the sound stays longest; the line is only the newest 20 ms. The scale is fixed (full scale touches the frame), so size shows level. Dots are sharp up to 960 screen pixels per side and stretched beyond that.
+- **Vectorscope** with **phase correlation** (-1 to +1) below it. Dots (default) follow a smooth curve between samples, fade over 0.1 s and lighten where the sound stays longest; the line is only the newest 20 ms. The scale never follows the level: at gain 1x full scale touches the frame, and 2x-8x magnify quiet sound. Dots are sharp up to 960 screen pixels per side and stretched beyond that.
 - **Waveform**: 20 ms, triggered on a rising zero crossing, magnified up to 5x when quiet.
 - **Freeze** holds picture and numbers while measuring continues. **Full screen** shows all graphs.
 

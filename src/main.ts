@@ -201,6 +201,12 @@ for (const style of ['dot', 'line'] as const) {
     for (const s of ['dot', 'line']) $(`scope-${s}`).setAttribute('aria-pressed', String(s === style));
   };
 }
+$<HTMLSelectElement>('scope-gain').onchange = (e) => {
+  const select = e.target as HTMLSelectElement;
+  displays.scopeGain = Number(select.value);
+  displays.refresh();
+  select.blur();
+};
 $('reset').onclick = () => { engine.resetLoudness(); displays.refresh(); };
 $<HTMLSelectElement>('fft').onchange = (e) => {
   const select = e.target as HTMLSelectElement;
