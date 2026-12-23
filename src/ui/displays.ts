@@ -130,6 +130,7 @@ export class Displays {
     this.scheduled = false;
     if (this.engine.running) this.settledAt = time + SETTLE;
     const moving = !this.frozen && time < this.settledAt;
+    if (!this.frozen) this.readings = this.engine.readings; // also at rest, or a reset would not show
     if (moving) this.capture();
     this.draw();
     if (!moving) return;
@@ -189,7 +190,6 @@ export class Displays {
     this.trail.push({ time: now, points });
     while (this.trail[0].time < now - DOT_SECONDS) this.trail.shift();
 
-    this.readings = engine.readings;
     this.needle += ((this.readings.correlation ?? 0) - this.needle) * Math.min(1, elapsed * 12);
   }
 

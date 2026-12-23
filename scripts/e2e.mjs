@@ -125,6 +125,15 @@ const measuring = () => [
     await page.locator('#reset').click();
     await page.waitForTimeout(100);
     check('reset clears the numbers', (await text(page, 'integrated')) === '--');
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(1000);
+    await page.locator('#file-play').click();
+    await page.waitForTimeout(6000); // until the graphs have come to rest
+    const rested = await text(page, 'integrated');
+    await page.locator('#reset').click();
+    await page.waitForTimeout(100);
+    const after = await Promise.all(['integrated', 'shortTerm', 'momentary', 'truePeak', 'correlation'].map((id) => text(page, id)));
+    check('reset clears the numbers long after a pause', near(rested, -23, 0.5) && after.every((v) => v === '--'), `${rested} -> ${after.join(' ')}`);
   }),
   section('true peak', async (page) => {
     const rate = await page.evaluate(() => new AudioContext().sampleRate); // no resampling, or the test means nothing
