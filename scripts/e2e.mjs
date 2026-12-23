@@ -197,11 +197,12 @@ const screens = () => [
       const c = document.querySelector('#vectorscope canvas'), end = c.height - 40 * devicePixelRatio;
       const d = c.getContext('2d').getImageData(0, 0, c.width, end).data;
       const xs = [], ys = [];
-      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 150 && d[i] < 90) { xs.push((i / 4) % c.width); ys.push(Math.floor(i / 4 / c.width)); }
+      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 170 && d[i + 3] > 100) { xs.push((i / 4) % c.width); ys.push(Math.floor(i / 4 / c.width)); }
       const range = (v) => v.reduce((m, x) => Math.max(m, x), 0) - v.reduce((m, x) => Math.min(m, x), 1e9);
-      return { width: range(xs), height: range(ys) };
+      return { width: range(xs), height: range(ys), full: Math.min(c.width, c.height - 34 * devicePixelRatio) };
     });
     check('mono draws a vertical line', spread.height > 60 && spread.width <= 4, JSON.stringify(spread));
+    check('the vectorscope scale is fixed, not following the level', near(spread.height, mono.top * spread.full, 6), `${spread.height} of ${spread.full} at level ${mono.top.toFixed(2)}`);
     check('a mono file reaches both sides equally', mono.diff === 0 && mono.top > 0.4, JSON.stringify(mono));
   }),
   section('dot or line', async (page) => {
@@ -214,7 +215,7 @@ const screens = () => [
       const c = document.querySelector('#vectorscope canvas');
       const d = c.getContext('2d').getImageData(0, 0, c.width, c.height - 40 * devicePixelRatio).data;
       let n = 0;
-      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 150 && d[i] < 90) n++;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 170 && d[i + 3] > 100) n++;
       return n;
     });
     const pressed = (id) => page.locator(`#${id}`).getAttribute('aria-pressed');

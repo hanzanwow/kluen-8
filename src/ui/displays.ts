@@ -9,10 +9,12 @@ const C = {
 const FONT = '500 11px Barlow, sans-serif';
 const FRAME = 1000 / 144; // ms between pictures at most; 1000 / 30 saves a lot of power
 const SETTLE = 5500; // ms for bars and peaks to fall to zero once the sound stops
-const TRAIL = 0.3; // seconds of vectorscope history
+const DOT_SECONDS = 0.3; // dots collect this much sound, to show where it spreads
+const LINE_SECONDS = 0.02; // the line is only the newest sound: one cycle of a 50 Hz bass
+const DOTS_SIDE = 960; // most cells per side of the dot picture; the work grows with its square
 const WAVE_SECONDS = 0.02;
 const FREQ_LABELS = [[50, '50'], [100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']] as const;
-const FALL_COLUMNS = 1024;
+const FALL_COLUMNS = 1536; // more would drop thin tones when small graphs shrink the picture
 const FALL_ROWS = 720;
 const FALL_SECONDS = 12;
 
@@ -70,7 +72,7 @@ export class Displays {
   private power = new Float32Array(0); // newest FFT, both channels averaged
   private smooth = new Float32Array(0);
   private peaks = new Float32Array(0);
-  private trail: { time: number; points: Float32Array }[] = [];
+  private trail: { time: number; points: Float32Array }[] = []; // vectorscope dots, oldest first
   private last = 0;
   private peak = 0;
   private zoom = 1;
@@ -89,7 +91,8 @@ export class Displays {
   private dots = new OffscreenCanvas(1, 1);
   private dotsG = this.dots.getContext('2d', { willReadFrequently: true })!; // filled by the CPU
   private dotImage = new ImageData(1, 1);
-  private density = new Float32Array(1);
+  private density = new Float32Array(1); // dots on each cell, older ones counting less
+  private shades = new Uint32Array(1024); // colour for each density, in steps of 1/16 dot
 
   private hover: number | null = null; // 0-1 across the shared frequency axis
   private numbers = Object.fromEntries(['integrated', 'momentary', 'shortTerm', 'truePeak', 'correlation']
@@ -149,7 +152,7 @@ export class Displays {
       this.levels[ch] = Math.max(top, this.levels[ch] * 10 ** (-elapsed)); // 20 dB per second
     });
 
-    // Quiet sound is magnified (and labelled). The slow fall keeps dynamics visible.
+    // A quiet waveform is magnified (and labelled). The slow fall keeps dynamics visible.
     let peak = 0;
     for (let i = 0; i < left.length; i++) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
     this.peak = Math.max(peak, this.peak * Math.exp(-elapsed / 3));
@@ -166,7 +169,7 @@ export class Displays {
       points[i * 2 + 1] = p.y;
     }
     this.trail.push({ time: now, points });
-    while (this.trail[0].time < now - TRAIL) this.trail.shift();
+    while (this.trail[0].time < now - DOT_SECONDS) this.trail.shift();
 
     this.readings = engine.readings;
     this.needle += ((this.readings.correlation ?? 0) - this.needle) * Math.min(1, elapsed * 12);
@@ -301,7 +304,10 @@ export class Displays {
       [(i / (count - 1)) * w, h / 2 - mono[start + i] * this.zoom * h * 0.5] as const);
     g.lineJoin = 'round';
     line(g, points, C.white);
-    this.drawZoom(this.wave);
+    g.font = FONT;
+    g.fillStyle = C.text;
+    g.textAlign = 'right';
+    g.fillText(`zoom ${this.zoom.toFixed(1)}x`, w - 2, 10);
   }
 
   private drawLoudness() {
@@ -359,16 +365,17 @@ export class Displays {
     g.strokeStyle = C.green;
     g.lineWidth = 1.25;
     g.lineJoin = 'round';
-    const scale = size * this.zoom * Math.SQRT1_2;
+    const scale = size * Math.SQRT1_2; // fixed: following the level made the whole shape bounce with the beat
     if (this.scopeStyle === 'dot') this.drawDots(cx, cy, size, scale);
-    else for (const { time, points } of this.trail) {
-      g.globalAlpha = 0.9 * this.fade(time) + 0.02;
-      g.beginPath();
-      for (let i = 0; i < points.length; i += 2) g.lineTo(cx + points[i] * scale, cy - points[i + 1] * scale);
+    else {
+      g.beginPath(); // one path, so the line has no gaps and is equally bright everywhere
+      const { left, right } = this;
+      for (let i = left.length - Math.round(LINE_SECONDS * this.engine.ctx.sampleRate); i < left.length; i++) {
+        const p = stereoToXY(left[i], right[i]);
+        g.lineTo(cx + p.x * scale, cy - p.y * scale);
+      }
       g.stroke();
     }
-    g.globalAlpha = 1;
-    this.drawZoom(this.scope);
 
     const y = full - 26, middle = w / 2, half = w / 2 - 8;
     g.fillStyle = '#171c1c';
@@ -385,26 +392,33 @@ export class Displays {
     for (const [label, at] of [['-1', -1], ['0', 0], ['+1', 1]] as const) g.fillText(label, middle + at * (half - 4), full - 3);
   }
 
-  private fade(time: number) { return (1 - (this.last - time) / TRAIL) ** 2; }
-
   /**
-   * Adds up about 14,000 dots in memory and draws the result once. Drawing them one by one
-   * kept a whole CPU core busy.
+   * Adds up about 14,000 dots in memory and draws the result once: green where the sound
+   * passed, towards white where it stays. Drawing them one by one kept a whole CPU core busy.
    */
   private drawDots(cx: number, cy: number, size: number, scale: number) {
-    const side = Math.min(480, Math.round(size * 2 * devicePixelRatio));
+    const side = Math.min(DOTS_SIDE, Math.round(size * 2 * devicePixelRatio));
     if (side < 2) return;
+    const zoom = side / (size * 2); // cells per CSS pixel
+    const width = Math.max(1, Math.round(Math.max(1.5, size / 170) * zoom));
     if (this.dots.width !== side) {
       this.dots.width = this.dots.height = side;
       this.dotImage = new ImageData(side, side);
       this.density = new Float32Array(side * side);
+      // Small graphs pile more dots on each cell, so they need more to turn white.
+      const many = Math.max(2, (14 * DOT_SECONDS * this.engine.ctx.sampleRate * width ** 2) / side ** 2);
+      this.shades = Uint32Array.from({ length: 1024 }, (_, step) => {
+        const n = step / 16;
+        const white = 1 - Math.exp(-Math.max(0, n - 1) / many);
+        const mix = (from: number, to: number) => Math.round(from + (to - from) * white);
+        const alpha = Math.round(255 * (1 - Math.exp(-n)));
+        return ((alpha << 24) | (mix(149, 236) << 16) | (mix(199, 241) << 8) | mix(47, 238)) >>> 0; // ABGR
+      });
     }
-    const { density, dotImage } = this;
-    const zoom = side / (size * 2); // cells per CSS pixel
-    const width = Math.max(1, Math.round(Math.max(1.5, size / 130) * zoom));
+    const { density, shades, dotImage } = this;
     density.fill(0);
     for (const { time, points } of this.trail) {
-      const weight = 0.45 * this.fade(time) + 0.02; // faint, so places the sound visits often build up
+      const weight = (1 - (this.last - time) / DOT_SECONDS) ** 2; // fades with age
       for (let i = 0; i < points.length; i += 2) {
         const x = Math.round(side / 2 + points[i] * scale * zoom - width / 2);
         const y = Math.round(side / 2 - points[i + 1] * scale * zoom - width / 2);
@@ -414,21 +428,12 @@ export class Displays {
         }
       }
     }
-    const { data } = dotImage;
-    for (let i = 0; i < density.length; i++) {
-      const p = i * 4;
-      data[p] = 47; data[p + 1] = 199; data[p + 2] = 149; // green
-      data[p + 3] = density[i] ? 255 * (1 - Math.exp(-density[i])) : 0;
-    }
+    const pixels = new Uint32Array(dotImage.data.buffer);
+    for (let i = 0; i < density.length; i++) pixels[i] = shades[Math.min(1023, Math.round(density[i] * 16))];
     this.dotsG.putImageData(dotImage, 0, 0);
-    this.scope.g.drawImage(this.dots, cx - size, cy - size, size * 2, size * 2);
-  }
-
-  private drawZoom({ g, w }: Surface) {
-    g.font = FONT;
-    g.fillStyle = C.text;
-    g.textAlign = 'right';
-    g.fillText(`zoom ${this.zoom.toFixed(1)}x`, w - 2, 10);
+    // Start on a whole screen pixel, or the browser smears every dot over its neighbours.
+    const snap = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+    this.scope.g.drawImage(this.dots, snap(cx - size), snap(cy - size), snap(size * 2), snap(size * 2));
   }
 
   private showNumbers() {
