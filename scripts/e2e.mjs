@@ -324,6 +324,23 @@ const screens = () => [
     await page.waitForTimeout(400);
     check('a frozen waterfall keeps its picture when expanded', big > 100 && big === (await ink(page, 'spectrogram')), `pixels=${big}`);
   }),
+  section('Space in each view', async (page) => {
+    const press = async () => {
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(200);
+      return page.evaluate(() => (window.studio.player.paused ? 'paused' : 'playing'));
+    };
+    await open(page, wav(20, sine(440, 0.3)), false);
+    check('Space plays in the audio file view', (await press()) === 'playing');
+    check('Space pauses in the audio file view', (await press()) === 'paused');
+    await page.getByRole('tab', { name: 'share tab' }).click();
+    check('Space does not start the file in the share tab view', (await press()) === 'paused');
+    await page.getByRole('tab', { name: 'audio file' }).click();
+    check('Space plays again back in the audio file view', (await press()) === 'playing');
+    await page.getByRole('tab', { name: 'share tab' }).click();
+    check('Space pauses a playing file from the share tab view', (await press()) === 'paused');
+    check('a second Space there does not start it again', (await press()) === 'paused');
+  }),
   section('nothing loaded', async (page) => {
     await page.keyboard.press('Space');
     await page.waitForTimeout(200);
@@ -515,6 +532,10 @@ const tab = () => section('tab', async (page) => {
   await page.waitForTimeout(1200);
   const back = await spectrumPeak(page);
   check('pausing the file returns to the tab', near(back.hz, 660, 12), JSON.stringify(back));
+  await page.getByRole('tab', { name: 'share tab' }).click();
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(300);
+  check('Space does not start the file while a tab is shared', await page.evaluate(() => window.studio.player.paused));
   await other.close();
   await page.waitForTimeout(500);
   check('closing the tab ends sharing', (await page.locator('#share').textContent()) === 'share a tab');
@@ -534,6 +555,9 @@ const fullscreen = () => section('fullscreen', async (page) => {
   await page.keyboard.press('Space');
   await page.waitForTimeout(200);
   check('Space pauses in full screen', (await isFull()) && (await page.evaluate(() => window.studio.player.paused)));
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(200);
+  check('Space plays in full screen', (await isFull()) && !(await page.evaluate(() => window.studio.player.paused)));
   await page.locator('#exit-fullscreen').click();
   await page.waitForTimeout(400);
   check('the exit button leaves full screen', !(await isFull()) && !(await page.locator('#exit-fullscreen').isVisible()));
