@@ -161,6 +161,8 @@ showShare('idle');
 addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || e.repeat || (e.target as Element).closest('button, select, input[type=file]')) return;
   e.preventDefault();
+  // The play button is out of sight in the share tab view: Space may stop the file there, never start it.
+  if ($('view-file').hidden && player.paused) return;
   togglePlay();
 });
 // After a mouse click, give Space back to play/pause instead of re-pressing the button.

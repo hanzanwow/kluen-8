@@ -6,6 +6,7 @@ Shows what a song really looks like: how loud, which frequencies, how wide. Good
 - **Audio file**: MP3/WAV, play/pause (Space), seek, volume. Never leaves the browser.
 - **Shared tab** (e.g. YouTube): Chrome or Edge only. Graphs only; the tab already plays its own sound, so it is never sent to the speakers.
 - A playing file wins over a shared tab. Pausing the file returns to the tab. Changing source restarts loudness.
+- **Space** plays and pauses the file in the audio file view, also in full screen. In the share tab view it only pauses a file that is still playing and never starts one, also in full screen.
 - Measuring happens before the volume control.
 - **Tempo**: a file is read whole as soon as it is chosen and shows one steady bpm, the value most sections agree on. A shared tab, or a file over 15 minutes, is measured live and answers after about 6 s. Half or double tempo is possible on some songs. Shown on a seven-segment display.
 
